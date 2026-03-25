@@ -1,0 +1,6 @@
+.DS_Store
+.clawion/
+dist/
+node_modules/
+bun.lockb
+coverage/

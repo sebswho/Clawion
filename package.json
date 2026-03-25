@@ -1,0 +1,25 @@
+{
+  "name": "clawion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Clawion: a Bun-powered proactive server operations agent",
+  "bin": {
+    "clawion": "./dist/cli.js"
+  },
+  "scripts": {
+    "dev": "bun run src/cli.ts daemon --once",
+    "start": "bun run src/cli.ts",
+    "build": "bun build src/cli.ts --target bun --outfile dist/cli.js",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "verify": "bun run test && bun run typecheck && bun run build",
+    "selftest": "bun run verify"
+  },
+  "engines": {
+    "bun": ">=1.3.0"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.2"
+  }
+}

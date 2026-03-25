@@ -1,0 +1,9 @@
+[submodule "upstream/openclaw"]
+	path = upstream/openclaw
+	url = https://github.com/openclaw/openclaw
+[submodule "upstream/ironclaw"]
+	path = upstream/ironclaw
+	url = https://github.com/nearai/ironclaw
+[submodule "upstream/kejilion.sh"]
+	path = upstream/kejilion.sh
+	url = https://github.com/kejilion/sh.git
