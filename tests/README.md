@@ -15,7 +15,11 @@ This repository uses a TDD-first workflow.
 - `executor.integration.test.ts`
   Verifies guarded execution, auto-remediation, and blocking behavior.
 - `cli.test.ts`
-  Verifies command-level workflows including `findings`, `status`, `run`, `approve`, and `history`.
+  Verifies command-level workflows including `findings`, `status`, `incidents`, `approvals`, `demo`, `daemon serve`, `run`, `approve`, and `history`.
+- `api.test.ts`
+  Verifies local incident API routes including replay, approval actions, and SSE.
+- `feishu-channel.test.ts`
+  Verifies Feishu/Lark card rendering and target normalization.
 
 ## Commands
 

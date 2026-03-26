@@ -28,6 +28,31 @@ interface ImportMeta {
   main?: boolean;
 }
 
+declare const Bun: {
+  argv: string[];
+  spawn(args: string[], options?: Record<string, unknown>): {
+    stdout: ReadableStream<Uint8Array>;
+    stderr: ReadableStream<Uint8Array>;
+    exited: Promise<number>;
+  };
+  serve(options: {
+    port: number;
+    fetch(request: Request): Response | Promise<Response>;
+  }): BunServer;
+};
+
+declare module "bun:sqlite" {
+  export class Database {
+    constructor(filename?: string);
+    exec(sql: string): void;
+    query(sql: string): {
+      run(...args: unknown[]): void;
+      all(...args: unknown[]): unknown[];
+      get(...args: unknown[]): unknown;
+    };
+  }
+}
+
 declare const process: {
   exit(code?: number): never;
 };

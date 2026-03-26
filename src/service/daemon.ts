@@ -1,45 +1,41 @@
-import type { ExecutionRecord, HistoryStore } from "../domain/types.ts";
+import type { ClawionStore, ExecutionRecord, Incident } from "../domain/types.ts";
 import { buildFindings } from "../findings/engine.ts";
-import { executePlaybookForFinding } from "../executor/execute-playbook.ts";
-import { getPlaybookManifest } from "../playbooks/registry.ts";
-import { decideExecutionPolicy } from "../policy/engine.ts";
+import { processFindingIntoIncident } from "../incidents/orchestrator.ts";
 import type { ShellAdapter } from "../system/shell.ts";
 import { collectSnapshot } from "../collectors/snapshot.ts";
+import type { FeishuChannel } from "../channels/feishu.ts";
 
 interface DaemonOptions {
   shell: ShellAdapter;
-  history: HistoryStore;
+  store: ClawionStore;
+  feishu: FeishuChannel;
 }
 
 export async function runHeartbeatOnce(options: DaemonOptions): Promise<{
   findings: ReturnType<typeof buildFindings>;
+  incidents: Incident[];
   executions: ExecutionRecord[];
 }> {
   const snapshot = await collectSnapshot(options.shell);
   const findings = buildFindings(snapshot);
+  const incidents: Incident[] = [];
   const executions: ExecutionRecord[] = [];
 
   for (const finding of findings) {
-    const playbookId = finding.recommendedPlaybooks[0];
-    if (!playbookId) {
+    const result = await processFindingIntoIncident({
+      shell: options.shell,
+      store: options.store,
+      feishu: options.feishu,
+      finding
+    });
+    if (!result) {
       continue;
     }
-
-    const manifest = getPlaybookManifest(playbookId);
-    const policy = decideExecutionPolicy(finding, manifest);
-    if (policy.mode !== "safe-auto") {
-      continue;
+    incidents.push(result.incident);
+    if (result.execution) {
+      executions.push(result.execution);
     }
-
-    executions.push(
-      await executePlaybookForFinding({
-        shell: options.shell,
-        history: options.history,
-        finding,
-        manifest
-      })
-    );
   }
 
-  return { findings, executions };
+  return { findings, incidents, executions };
 }

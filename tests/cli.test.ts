@@ -66,6 +66,181 @@ describe("cli", () => {
     expect(payload.executions[0].decision).toBe("executed");
   });
 
+  test("status creates incident records that can be listed, shown, and replayed", async () => {
+    const history = createMemoryHistoryStore();
+    const shell = createFakeShell({
+      "docker ps --format {{json .}}": {
+        exitCode: 0,
+        stdout: '{"ID":"abc123","Names":"api","State":"running","Status":"Up 2 minutes (unhealthy)"}\n'
+      },
+      "docker inspect abc123 --format {{json .State.Health.Status}} {{json .RestartCount}}": {
+        exitCode: 0,
+        stdout: '"unhealthy" 1'
+      },
+      "systemctl list-units --type=service --state=failed --no-legend --no-pager": {
+        exitCode: 0,
+        stdout: ""
+      },
+      "nginx -t": { exitCode: 0, stderr: "syntax is ok" },
+      "df -Pk /": { exitCode: 0, stdout: "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 40 60 40% /\n" },
+      "free": { exitCode: 0, stdout: "Mem: 100 40 60" },
+      "docker restart api": { exitCode: 0, stdout: "api" },
+      "docker inspect api --format {{json .State.Health.Status}}": { exitCode: 0, stdout: '"healthy"' }
+    });
+
+    const statusResult = await runCli(["status", "--json"], {
+      shell,
+      history
+    });
+    expect(statusResult.exitCode).toBe(0);
+
+    const listResult = await runCli(["incidents", "list", "--json"], {
+      shell,
+      history
+    });
+
+    expect(listResult.exitCode).toBe(0);
+    const listPayload = JSON.parse(listResult.stdout);
+    expect(listPayload.incidents).toHaveLength(1);
+    expect(listPayload.incidents[0].status).toBe("resolved");
+    expect(listPayload.incidents[0].proposal.playbookId).toBe("docker.restart_unhealthy_container");
+
+    const incidentId = listPayload.incidents[0].id;
+
+    const showResult = await runCli(["incidents", "show", incidentId, "--json"], {
+      shell,
+      history
+    });
+
+    expect(showResult.exitCode).toBe(0);
+    const showPayload = JSON.parse(showResult.stdout);
+    expect(showPayload.incident.id).toBe(incidentId);
+    expect(showPayload.incident.postmortem.summary).toContain("api");
+
+    const replayResult = await runCli(["incidents", "replay", incidentId], {
+      shell,
+      history
+    });
+
+    expect(replayResult.exitCode).toBe(0);
+    expect(replayResult.stdout).toContain("Incident Replay");
+    expect(replayResult.stdout).toContain("docker.restart_unhealthy_container");
+  });
+
+  test("approvals commands operate on incident approvals", async () => {
+    const history = createMemoryHistoryStore();
+    const shell = createFakeShell({
+      "docker ps --format {{json .}}": { exitCode: 0, stdout: "" },
+      "systemctl list-units --type=service --state=failed --no-legend --no-pager": {
+        exitCode: 0,
+        stdout: "nginx.service loaded failed failed\n"
+      },
+      "nginx -t": { exitCode: 0, stderr: "syntax is ok" },
+      "df -Pk /": { exitCode: 0, stdout: "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 40 60 40% /\n" },
+      "free": { exitCode: 0, stdout: "Mem: 100 40 60" },
+      "systemctl is-active nginx.service": { exitCode: 0, stdout: "inactive" },
+      "systemctl restart nginx.service": { exitCode: 0, stdout: "" }
+    });
+
+    const statusResult = await runCli(["status", "--json"], {
+      shell,
+      history
+    });
+
+    expect(statusResult.exitCode).toBe(0);
+    const statusPayload = JSON.parse(statusResult.stdout);
+    expect(statusPayload.executions).toHaveLength(0);
+
+    const listResult = await runCli(["incidents", "list", "--json"], {
+      shell,
+      history
+    });
+    const incidentId = JSON.parse(listResult.stdout).incidents[0].id;
+
+    const approveResult = await runCli(["approvals", "approve", incidentId, "--json"], {
+      shell,
+      history
+    });
+
+    expect(approveResult.exitCode).toBe(0);
+    const approved = JSON.parse(approveResult.stdout);
+    expect(approved.incident.status).toBe("resolved");
+    expect(approved.execution.decision).toBe("executed");
+  });
+
+  test("channels feishu connect persists config and demo commands seed incidents", async () => {
+    const history = createMemoryHistoryStore();
+    const shell = createFakeShell({});
+
+    const connectResult = await runCli(
+      [
+        "channels",
+        "feishu",
+        "connect",
+        "--app-id",
+        "cli_demo",
+        "--app-secret",
+        "secret_demo",
+        "--target",
+        "feishu:oc_demo_ops",
+        "--approval-operator",
+        "ou_demo",
+        "--severity-threshold",
+        "high",
+        "--dedupe-window-ms",
+        "120000",
+        "--json"
+      ],
+      {
+        shell,
+        history
+      }
+    );
+
+    expect(connectResult.exitCode).toBe(0);
+    const connectPayload = JSON.parse(connectResult.stdout);
+    expect(connectPayload.config.defaultChatTarget).toBe("feishu:oc_demo_ops");
+    expect(connectPayload.config.approvalOperators).toEqual(["ou_demo"]);
+
+    const injectResult = await runCli(["demo", "inject", "systemd-failed", "--json"], {
+      shell,
+      history
+    });
+    expect(injectResult.exitCode).toBe(0);
+
+    const listResult = await runCli(["incidents", "list", "--json"], {
+      shell,
+      history
+    });
+    expect(JSON.parse(listResult.stdout).incidents).toHaveLength(1);
+
+    const resetResult = await runCli(["demo", "reset", "--json"], {
+      shell,
+      history
+    });
+    expect(resetResult.exitCode).toBe(0);
+
+    const emptyListResult = await runCli(["incidents", "list", "--json"], {
+      shell,
+      history
+    });
+    expect(JSON.parse(emptyListResult.stdout).incidents).toHaveLength(0);
+  });
+
+  test("daemon serve starts the local API server", async () => {
+    const history = createMemoryHistoryStore();
+    const shell = createFakeShell({});
+
+    const result = await runCli(["daemon", "serve", "--port", "0"], {
+      shell,
+      history
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("API server listening");
+    result.server?.stop(true);
+  });
+
   test("run/approve/history commands support approval-gated jobs", async () => {
     const history = createMemoryHistoryStore();
     const shell = createFakeShell({

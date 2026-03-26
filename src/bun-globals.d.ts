@@ -1,3 +1,8 @@
+interface BunServer {
+  port: number;
+  stop(closeActiveConnections?: boolean): void;
+}
+
 declare const Bun: {
   argv: string[];
   spawn(args: string[], options?: Record<string, unknown>): {
@@ -5,4 +10,8 @@ declare const Bun: {
     stderr: ReadableStream<Uint8Array>;
     exited: Promise<number>;
   };
+  serve(options: {
+    port: number;
+    fetch(request: Request): Response | Promise<Response>;
+  }): BunServer;
 };
