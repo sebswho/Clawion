@@ -8,6 +8,11 @@ declare module "bun:test" {
 
 declare module "node:fs" {
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
+  export function mkdtempSync(prefix: string): string;
+  export function readFileSync(path: string, encoding: string): string;
+  export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
+  export function existsSync(path: string): boolean;
+  export function writeFileSync(path: string, data: string): void;
 }
 
 declare module "node:fs/promises" {
@@ -22,6 +27,16 @@ declare module "node:path" {
 
 declare module "node:os" {
   export function homedir(): string;
+  export function tmpdir(): string;
+}
+
+declare module "node:crypto" {
+  export function createHash(algorithm: string): {
+    update(data: string): {
+      digest(encoding: "hex" | "base64"): string;
+    };
+    digest(encoding: "hex" | "base64"): string;
+  };
 }
 
 interface ImportMeta {
@@ -30,6 +45,11 @@ interface ImportMeta {
 
 declare const Bun: {
   argv: string[];
+  file(path: string): {
+    exists(): Promise<boolean>;
+    json(): Promise<unknown>;
+  };
+  write(path: string, data: string): Promise<number>;
   spawn(args: string[], options?: Record<string, unknown>): {
     stdout: ReadableStream<Uint8Array>;
     stderr: ReadableStream<Uint8Array>;
@@ -54,5 +74,7 @@ declare module "bun:sqlite" {
 }
 
 declare const process: {
+  cwd(): string;
+  env: Record<string, string | undefined>;
   exit(code?: number): never;
 };

@@ -1,5 +1,6 @@
 import { createId } from "./domain/ids.ts";
 import type {
+  ClawionConfig,
   ClawionStore,
   DoctorReport,
   ExecutionRecord,
@@ -11,21 +12,33 @@ import type {
 } from "./domain/types.ts";
 import { buildFindings } from "./findings/engine.ts";
 import { startApiServer } from "./api/server.ts";
+import { createDefaultConfig, loadClawionConfig, saveClawionConfig } from "./config.ts";
 import { approvePendingExecution, executePlaybookForFinding } from "./executor/execute-playbook.ts";
 import { runDoctor } from "./doctor/run-doctor.ts";
 import { FileHistoryStore } from "./history/file-history-store.ts";
 import { approveIncident, rejectIncident, renderIncidentReplay, snoozeIncident } from "./incidents/orchestrator.ts";
+import {
+  createFallbackIncidentAnalysis,
+  OpenAiCompatibleIncidentAnalyzer,
+  type IncidentAnalyzer
+} from "./llm/analyzer.ts";
 import { getPlaybookManifest, listPlaybooks } from "./playbooks/registry.ts";
 import { runHeartbeatOnce } from "./service/daemon.ts";
 import { createBunShell, type ShellAdapter } from "./system/shell.ts";
 import { collectSnapshot } from "./collectors/snapshot.ts";
-import { NoopFeishuChannel, type FeishuChannel } from "./channels/feishu.ts";
+import {
+  HttpFeishuChannel,
+  NoopFeishuChannel,
+  type FeishuChannel
+} from "./channels/feishu.ts";
 
 export interface CliDependencies {
   shell: ShellAdapter;
   store: ClawionStore;
   history?: ClawionStore;
   feishu: FeishuChannel;
+  llm?: IncidentAnalyzer;
+  config?: ClawionConfig;
 }
 
 export interface CliResult {
@@ -33,6 +46,16 @@ export interface CliResult {
   stdout: string;
   stderr: string;
   server?: BunServer;
+}
+
+interface CliRuntime {
+  shell: ShellAdapter;
+  store: ClawionStore;
+  feishu: FeishuChannel;
+  llm?: IncidentAnalyzer;
+  config: ClawionConfig;
+  configPath: string;
+  canPersistConfig: boolean;
 }
 
 function parseFlags(args: string[]): { positional: string[]; json: boolean } {
@@ -161,7 +184,7 @@ function buildDemoIncident(scenario: string): Incident {
   const resource = requiresApproval ? "systemd:nginx.service" : "container:api";
   const summary = requiresApproval ? "Systemd unit nginx.service is failed" : "Container api is unhealthy";
 
-  return {
+  const incident: Incident = {
     id: createId("incident"),
     fingerprint: `demo:${scenario}`,
     status: requiresApproval ? "waiting-approval" : "resolved",
@@ -213,12 +236,37 @@ function buildDemoIncident(scenario: string): Incident {
         : "Demo incident shows an automatically handled container restart.",
       cooldownMs: requiresApproval ? 300_000 : 60_000
     },
+    analysis: {
+      summary: `Clawion is preparing an analysis for ${summary.toLowerCase()}.`,
+      diagnosis: "Demo incident seeded from the CLI.",
+      operatorBrief: requiresApproval
+        ? "Approve the targeted systemd restart if the service blast radius is acceptable."
+        : "Observe the automatic restart and verify the container turns healthy again.",
+      confidence: "high",
+      suggestedActions: [requiresApproval ? "Approve the targeted restart" : "Watch verification output"],
+      nextSteps: ["Inspect the replay trail after the incident changes state."],
+      whySafe: requiresApproval
+        ? "The restart only touches nginx.service."
+        : "Only the unhealthy api container is being restarted.",
+      degraded: false,
+      source: "fallback",
+      generatedAt: createdAt
+    },
     approvalRequest: requiresApproval
       ? {
           id: createId("approval"),
           status: "pending",
           channel: "feishu",
           requestedAt: createdAt
+        }
+      : undefined,
+    decisionSource: requiresApproval ? "operator" : "auto-policy",
+    resolutionSummary: !requiresApproval
+      ? {
+          generatedAt: createdAt,
+          outcome: "resolved",
+          summary: `${summary} was automatically remediated in demo mode.`,
+          nextSteps: ["Replace demo data with live host integration."]
         }
       : undefined,
     postmortem: !requiresApproval
@@ -242,6 +290,9 @@ function buildDemoIncident(scenario: string): Incident {
       }
     ]
   };
+
+  incident.analysis = createFallbackIncidentAnalysis(incident, "This incident was injected from the CLI demo flow.");
+  return incident;
 }
 
 function buildFeishuConfig(args: string[]): FeishuConfig {
@@ -259,8 +310,66 @@ function buildFeishuConfig(args: string[]): FeishuConfig {
         }
       : undefined,
     severityThreshold: parseSeverity(readOption(args, "--severity-threshold")),
-    dedupeWindowMs: Number(readOption(args, "--dedupe-window-ms") ?? "300000")
+    dedupeWindowMs: Number(readOption(args, "--dedupe-window-ms") ?? "300000"),
+    callbackToken: readOption(args, "--callback-token"),
+    encryptKey: readOption(args, "--encrypt-key")
   };
+}
+
+async function maybeSaveConfig(runtime: CliRuntime): Promise<void> {
+  if (!runtime.canPersistConfig) {
+    return;
+  }
+  await saveClawionConfig(runtime.config, runtime.configPath);
+}
+
+function buildSystemdUnit(runtime: CliRuntime): string {
+  return [
+    "[Unit]",
+    "Description=Clawion proactive incident loop",
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    `WorkingDirectory=${process.cwd()}`,
+    `ExecStart=bun run src/cli.ts daemon serve --config ${runtime.configPath}`,
+    "Restart=always",
+    "RestartSec=5",
+    `Environment=CLAWION_LOG_LEVEL=${runtime.config.daemon.logLevel}`,
+    "",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    ""
+  ].join("\n");
+}
+
+async function maybeEnrichDemoIncident(
+  incident: Incident,
+  runtime: CliRuntime
+): Promise<Incident> {
+  if (!runtime.llm) {
+    incident.analysis = createFallbackIncidentAnalysis(incident, "No LLM was configured for this demo incident.");
+    return incident;
+  }
+
+  try {
+    const result = await runtime.llm.analyzeIncident({
+      incident,
+      recentExecutions: await runtime.store.list()
+    });
+    incident.analysis = result.analysis;
+    if (result.callRecord) {
+      await runtime.store.appendLlmCall?.(result.callRecord);
+    }
+  } catch (error) {
+    incident.analysis = createFallbackIncidentAnalysis(
+      incident,
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+
+  return incident;
 }
 
 async function handleIncidentsCommand(
@@ -303,7 +412,7 @@ async function handleIncidentsCommand(
 async function handleApprovalsCommand(
   json: boolean,
   args: string[],
-  dependencies: { shell: ShellAdapter; store: ClawionStore; feishu: FeishuChannel }
+  runtime: CliRuntime
 ): Promise<CliResult> {
   const [subcommand, incidentId] = args;
   if (!incidentId) {
@@ -314,23 +423,25 @@ async function handleApprovalsCommand(
     case "approve": {
       const payload = await approveIncident({
         incidentId,
-        shell: dependencies.shell,
-        store: dependencies.store,
-        feishu: dependencies.feishu
+        shell: runtime.shell,
+        store: runtime.store,
+        feishu: runtime.feishu
       });
       return renderResult(json, payload, `${payload.incident.id} ${payload.incident.status}`);
     }
     case "reject": {
       const incident = await rejectIncident({
         incidentId,
-        store: dependencies.store
+        store: runtime.store,
+        feishu: runtime.feishu
       });
       return renderResult(json, { incident }, `${incident.id} ${incident.status}`);
     }
     case "snooze": {
       const incident = await snoozeIncident({
         incidentId,
-        store: dependencies.store
+        store: runtime.store,
+        feishu: runtime.feishu
       });
       return renderResult(json, { incident }, `${incident.id} ${incident.status}`);
     }
@@ -339,39 +450,64 @@ async function handleApprovalsCommand(
   }
 }
 
-async function handleFeishuCommand(json: boolean, args: string[], store: ClawionStore): Promise<CliResult> {
+async function handleFeishuCommand(json: boolean, args: string[], runtime: CliRuntime): Promise<CliResult> {
   const [channel, subcommand, ...rest] = args;
-  if (channel !== "feishu" || subcommand !== "connect") {
+  if (channel !== "feishu") {
     throw new Error(`Unknown channels subcommand: ${(channel ?? "") + " " + (subcommand ?? "")}`.trim());
   }
-  if (!store.saveFeishuConfig) {
-    throw new Error("Configured store does not support Feishu configuration");
+
+  if (subcommand === "connect") {
+    if (!runtime.store.saveFeishuConfig) {
+      throw new Error("Configured store does not support Feishu configuration");
+    }
+
+    const config = buildFeishuConfig(rest);
+    runtime.config.feishu = {
+      ...runtime.config.feishu,
+      ...config
+    };
+    await runtime.store.saveFeishuConfig(config);
+    await maybeSaveConfig(runtime);
+    return renderResult(json, { config }, `Feishu config saved for ${config.defaultChatTarget}`);
   }
 
-  const config = buildFeishuConfig(rest);
-  await store.saveFeishuConfig(config);
-  return renderResult(json, { config }, `Feishu config saved for ${config.defaultChatTarget}`);
+  if (subcommand === "verify") {
+    const config = (await runtime.store.getFeishuConfig?.()) ?? runtime.config.feishu;
+    if (!config.defaultChatTarget) {
+      throw new Error("Feishu target is not configured");
+    }
+    const incident = buildDemoIncident("systemd-failed");
+    const receipt = await runtime.feishu.sendIncidentCard(incident, config);
+    if (!receipt) {
+      throw new Error("Feishu verification could not send a card with the current configuration");
+    }
+    return renderResult(json, { ok: true, receipt }, `Feishu verification card sent to ${receipt.target}`);
+  }
+
+  throw new Error(`Unknown channels subcommand: ${(channel ?? "") + " " + (subcommand ?? "")}`.trim());
 }
 
-async function handleDemoCommand(json: boolean, args: string[], store: ClawionStore): Promise<CliResult> {
+async function handleDemoCommand(json: boolean, args: string[], runtime: CliRuntime): Promise<CliResult> {
   const [subcommand, scenario] = args;
   switch (subcommand) {
     case "up":
-      if (store.clearIncidents) {
-        await store.clearIncidents();
+      if (runtime.store.clearIncidents) {
+        await runtime.store.clearIncidents();
       }
       return renderResult(json, { ok: true }, "Demo mode ready");
+    case "break":
+      return renderResult(json, { ok: true, scenario: "docker-unhealthy" }, "Demo stack break simulated");
     case "inject": {
       if (!scenario) {
         throw new Error("Missing demo scenario");
       }
-      const incident = buildDemoIncident(scenario);
-      await store.upsertIncident(incident);
+      const incident = await maybeEnrichDemoIncident(buildDemoIncident(scenario), runtime);
+      await runtime.store.upsertIncident(incident);
       return renderResult(json, { incident }, `Demo incident injected: ${incident.id}`);
     }
     case "reset":
-      if (store.clearIncidents) {
-        await store.clearIncidents();
+      if (runtime.store.clearIncidents) {
+        await runtime.store.clearIncidents();
       }
       return renderResult(json, { ok: true }, "Demo incidents cleared");
     default:
@@ -379,51 +515,85 @@ async function handleDemoCommand(json: boolean, args: string[], store: ClawionSt
   }
 }
 
+async function resolveRuntime(
+  args: string[],
+  dependencies?: Partial<CliDependencies> & { history?: ClawionStore }
+): Promise<CliRuntime> {
+  const store = dependencies?.store ?? dependencies?.history ?? new FileHistoryStore();
+  const shell = dependencies?.shell ?? createBunShell();
+  const explicitConfigPath = readOption(args, "--config");
+  const configPath = explicitConfigPath ?? dependencies?.config?.storage.configPath ?? createDefaultConfig().storage.configPath;
+  const config = dependencies?.config ?? (await loadClawionConfig({ configPath }));
+
+  return {
+    shell,
+    store,
+    config,
+    configPath,
+    canPersistConfig: Boolean(explicitConfigPath) || dependencies === undefined,
+    feishu:
+      dependencies?.feishu ??
+      (config.feishu.appId && config.feishu.appSecret ? new HttpFeishuChannel() : new NoopFeishuChannel()),
+    llm:
+      dependencies?.llm ??
+      (config.llm.apiKey ? new OpenAiCompatibleIncidentAnalyzer(config.llm) : undefined)
+  };
+}
+
 export async function runCli(
   args: string[],
   dependencies?: Partial<CliDependencies> & { history?: ClawionStore }
 ): Promise<CliResult> {
-  const store = dependencies?.store ?? dependencies?.history ?? new FileHistoryStore();
-  const deps: CliDependencies = {
-    shell: dependencies?.shell ?? createBunShell(),
-    store,
-    history: store,
-    feishu: dependencies?.feishu ?? new NoopFeishuChannel()
-  };
-
+  const runtime = await resolveRuntime(args, dependencies);
   const { positional, json } = parseFlags(args);
   const [command, ...rest] = positional;
 
   try {
     switch (command) {
+      case "init": {
+        runtime.config = createDefaultConfig({ configPath: runtime.configPath });
+        await saveClawionConfig(runtime.config, runtime.configPath);
+        return renderResult(json, { ok: true, configPath: runtime.configPath }, `Config initialized at ${runtime.configPath}`);
+      }
       case "doctor": {
         const report = await runDoctor({
-          shell: deps.shell,
+          shell: runtime.shell,
           sudoCommands: ["systemctl restart nginx", "docker restart api"]
         });
         return renderResult(json, report, summarizeDoctor(report));
       }
+      case "llm": {
+        if (rest[0] !== "test") {
+          throw new Error(`Unknown llm subcommand: ${rest[0] ?? "(none)"}`);
+        }
+        if (!runtime.llm) {
+          throw new Error("LLM is not configured");
+        }
+        const result = await runtime.llm.testConnection();
+        return renderResult(json, result, result.summary);
+      }
       case "status": {
         const run = await runHeartbeatOnce({
-          shell: deps.shell,
-          store: deps.store,
-          feishu: deps.feishu
+          shell: runtime.shell,
+          store: runtime.store,
+          feishu: runtime.feishu,
+          llm: runtime.llm
         });
         return renderResult(json, run, summarizeStatus(run.findings, run.incidents, run.executions));
       }
       case "findings": {
-        const snapshot = await collectSnapshot(deps.shell);
+        const snapshot = await collectSnapshot(runtime.shell);
         const findings = buildFindings(snapshot);
         return renderResult(json, { findings }, summarizeFindings(findings));
       }
       case "incidents":
-        return handleIncidentsCommand(json, rest, deps.store);
+        return handleIncidentsCommand(json, rest, runtime.store);
       case "approvals":
-        return handleApprovalsCommand(json, rest, deps);
+        return handleApprovalsCommand(json, rest, runtime);
       case "channels":
-        return handleFeishuCommand(json, rest, deps.store);
+        return handleFeishuCommand(json, rest, runtime);
       case "demo":
-        return handleDemoCommand(json, rest, deps.store);
+        return handleDemoCommand(json, rest, runtime);
       case "run": {
         const playbookId = rest[0];
         if (!playbookId) {
@@ -432,8 +602,8 @@ export async function runCli(
         const manifest = getPlaybookManifest(playbookId);
         const finding = buildManualFinding(manifest, rest);
         const execution = await executePlaybookForFinding({
-          shell: deps.shell,
-          history: deps.store,
+          shell: runtime.shell,
+          history: runtime.store,
           finding,
           manifest
         });
@@ -444,20 +614,21 @@ export async function runCli(
         if (!jobId) {
           throw new Error("Missing job id");
         }
-        const execution = await approvePendingExecution(jobId, deps.shell, deps.store, getPlaybookManifest);
+        const execution = await approvePendingExecution(jobId, runtime.shell, runtime.store, getPlaybookManifest);
         return renderResult(json, execution, `${execution.decision} ${execution.playbookId}`);
       }
       case "history": {
-        const records = await deps.store.list();
-        return renderResult(json, { records }, summarizeHistory(records));
+        const records = await runtime.store.list();
+        const llmCalls = await runtime.store.listLlmCalls?.();
+        return renderResult(json, { records, llmCalls: llmCalls ?? [] }, summarizeHistory(records));
       }
       case "daemon": {
         if (rest[0] === "serve") {
           const port = Number(readOption(rest, "--port") ?? "8787");
           const server = startApiServer(port, {
-            shell: deps.shell,
-            store: deps.store,
-            feishu: deps.feishu
+            shell: runtime.shell,
+            store: runtime.store,
+            feishu: runtime.feishu
           });
           return {
             exitCode: 0,
@@ -467,10 +638,24 @@ export async function runCli(
           };
         }
 
+        if (rest[0] === "install") {
+          const unit = buildSystemdUnit(runtime);
+          const outputPath = readOption(rest, "--output");
+          if (outputPath) {
+            await Bun.write(outputPath, unit);
+          }
+          return renderResult(
+            json,
+            { ok: true, outputPath: outputPath ?? null, unit },
+            outputPath ? `Systemd unit written to ${outputPath}` : unit
+          );
+        }
+
         const run = await runHeartbeatOnce({
-          shell: deps.shell,
-          store: deps.store,
-          feishu: deps.feishu
+          shell: runtime.shell,
+          store: runtime.store,
+          feishu: runtime.feishu,
+          llm: runtime.llm
         });
         return renderResult(json, run, summarizeStatus(run.findings, run.incidents, run.executions));
       }

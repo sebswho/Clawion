@@ -5,6 +5,11 @@ interface BunServer {
 
 declare const Bun: {
   argv: string[];
+  file(path: string): {
+    exists(): Promise<boolean>;
+    json(): Promise<unknown>;
+  };
+  write(path: string, data: string): Promise<number>;
   spawn(args: string[], options?: Record<string, unknown>): {
     stdout: ReadableStream<Uint8Array>;
     stderr: ReadableStream<Uint8Array>;

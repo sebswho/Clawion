@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import type { ClawionStore, ExecutionRecord, FeishuConfig, Incident } from "../domain/types.ts";
+import type { ClawionStore, ExecutionRecord, FeishuConfig, Incident, LlmCallRecord } from "../domain/types.ts";
 
 function parseRows<T>(rows: Array<{ payload: string }>): T[] {
   return rows.map((row) => JSON.parse(row.payload) as T);
@@ -27,6 +27,12 @@ export class FileHistoryStore implements ClawionStore {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS llm_calls (
+        id TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         payload TEXT NOT NULL
@@ -45,6 +51,19 @@ export class FileHistoryStore implements ClawionStore {
       .query("SELECT payload FROM execution_records ORDER BY datetime(created_at) ASC, rowid ASC")
       .all() as Array<{ payload: string }>;
     return parseRows<ExecutionRecord>(rows);
+  }
+
+  async appendLlmCall(record: LlmCallRecord): Promise<void> {
+    this.db
+      .query("INSERT OR REPLACE INTO llm_calls (id, payload, created_at) VALUES (?, ?, ?)")
+      .run(record.id, JSON.stringify(record), record.timestamp);
+  }
+
+  async listLlmCalls(): Promise<LlmCallRecord[]> {
+    const rows = this.db
+      .query("SELECT payload FROM llm_calls ORDER BY datetime(created_at) ASC, rowid ASC")
+      .all() as Array<{ payload: string }>;
+    return parseRows<LlmCallRecord>(rows);
   }
 
   async upsertIncident(incident: Incident): Promise<void> {

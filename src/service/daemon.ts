@@ -1,6 +1,7 @@
 import type { ClawionStore, ExecutionRecord, Incident } from "../domain/types.ts";
 import { buildFindings } from "../findings/engine.ts";
 import { processFindingIntoIncident } from "../incidents/orchestrator.ts";
+import type { IncidentAnalyzer } from "../llm/analyzer.ts";
 import type { ShellAdapter } from "../system/shell.ts";
 import { collectSnapshot } from "../collectors/snapshot.ts";
 import type { FeishuChannel } from "../channels/feishu.ts";
@@ -9,6 +10,7 @@ interface DaemonOptions {
   shell: ShellAdapter;
   store: ClawionStore;
   feishu: FeishuChannel;
+  llm?: IncidentAnalyzer;
 }
 
 export async function runHeartbeatOnce(options: DaemonOptions): Promise<{
@@ -26,7 +28,8 @@ export async function runHeartbeatOnce(options: DaemonOptions): Promise<{
       shell: options.shell,
       store: options.store,
       feishu: options.feishu,
-      finding
+      finding,
+      llm: options.llm
     });
     if (!result) {
       continue;

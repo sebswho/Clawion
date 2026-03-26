@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { runCli } from "../src/cli.ts";
+import type { IncidentAnalyzer } from "../src/llm/analyzer.ts";
+import { NoopFeishuChannel } from "../src/channels/feishu.ts";
 import { createFakeShell } from "./helpers/fake-shell.ts";
 import { createMemoryHistoryStore } from "./helpers/memory-history-store.ts";
 
@@ -272,5 +277,104 @@ describe("cli", () => {
     });
     const historyPayload = JSON.parse(historyResult.stdout);
     expect(historyPayload.records).toHaveLength(2);
+  });
+
+  test("init, llm test, feishu verify, and daemon install drive the config-backed workflow", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "clawion-cli-"));
+    const configPath = join(tempDir, "clawion.json");
+    const unitPath = join(tempDir, "clawion.service");
+    const history = createMemoryHistoryStore();
+    const shell = createFakeShell({
+      "docker --version": { exitCode: 0, stdout: "Docker version 27.0.0" },
+      "systemctl --version": { exitCode: 0, stdout: "systemd 255" },
+      "nginx -v": { exitCode: 0, stderr: "nginx version: nginx/1.24.0" }
+    });
+    const feishu = new NoopFeishuChannel();
+    const llm: IncidentAnalyzer = {
+      async analyzeIncident() {
+        throw new Error("not used in this test");
+      },
+      async testConnection() {
+        return {
+          ok: true,
+          provider: "openai-compatible",
+          model: "gpt-4.1-mini",
+          summary: "connectivity ok"
+        };
+      }
+    };
+
+    try {
+      const initResult = await runCli(["init", "--config", configPath, "--json"], {
+        shell,
+        history,
+        llm,
+        feishu
+      });
+      expect(initResult.exitCode).toBe(0);
+      expect(existsSync(configPath)).toBe(true);
+
+      const connectResult = await runCli(
+        [
+          "channels",
+          "feishu",
+          "connect",
+          "--config",
+          configPath,
+          "--app-id",
+          "cli_demo",
+          "--app-secret",
+          "secret_demo",
+          "--target",
+          "chat_id:oc_demo_ops",
+          "--callback-token",
+          "verify_demo",
+          "--encrypt-key",
+          "encrypt_demo",
+          "--json"
+        ],
+        {
+          shell,
+          history,
+          llm,
+          feishu
+        }
+      );
+      expect(connectResult.exitCode).toBe(0);
+
+      const llmTestResult = await runCli(["llm", "test", "--config", configPath, "--json"], {
+        shell,
+        history,
+        llm,
+        feishu
+      });
+      expect(JSON.parse(llmTestResult.stdout)).toMatchObject({
+        ok: true,
+        provider: "openai-compatible"
+      });
+
+      const verifyResult = await runCli(["channels", "feishu", "verify", "--config", configPath, "--json"], {
+        shell,
+        history,
+        llm,
+        feishu
+      });
+      expect(verifyResult.exitCode).toBe(0);
+      expect(JSON.parse(verifyResult.stdout).receipt.messageId).toContain("feishu-");
+
+      const installResult = await runCli(
+        ["daemon", "install", "--config", configPath, "--output", unitPath, "--json"],
+        {
+          shell,
+          history,
+          llm,
+          feishu
+        }
+      );
+      expect(installResult.exitCode).toBe(0);
+      expect(readFileSync(unitPath, "utf8")).toContain("ExecStart=");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

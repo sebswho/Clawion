@@ -1,129 +1,124 @@
 # Clawion
 
-Clawion is a self-hosted server operations agent for single-host VPS and Docker setups.
-It is built to feel less like a noisy alert bot and more like an on-call SRE that can:
+Clawion is the incident loop for self-hosted servers.
 
-- detect incidents early
-- explain what it thinks is happening
-- auto-remediate low-risk failures
-- require approval for higher-risk actions
-- keep an incident timeline and replay trail
-- send operator-facing incident cards through Feishu/Lark-first integrations
+It is built for the moment after a VPS or Docker host starts drifting out of shape:
 
-## What It Monitors
+1. Clawion detects the failure
+2. Clawion explains what it thinks is happening
+3. Clawion sends a structured incident card to Feishu/Lark
+4. the operator approves, rejects, or snoozes the action
+5. Clawion executes the runbook, verifies the result, and records a replay trail
 
-Clawion currently watches the highest-signal v1 surfaces:
+The current wedge is intentionally narrow and opinionated:
 
-- unhealthy Docker containers
-- failed systemd units
-- invalid nginx configs
-- root filesystem pressure
+- single-host Ubuntu/Debian environments
+- Docker containers, systemd units, nginx config checks, and root disk pressure
+- low-risk auto-remediation plus approval-gated higher-risk actions
+- OpenAI-compatible LLM analysis for summaries and operator guidance
+- Feishu/Lark-first incident delivery
 
-Each finding is converted into an incident with:
+## Why it feels different
 
-- a signal
-- a hypothesis
-- a runbook proposal
-- an approval state when needed
-- a timeline
-- a postmortem summary after action or operator decision
+Clawion is not trying to be a generic chat bot with server access.
 
-## What It Will Auto-Do
+It treats incident handling as a product surface:
 
-Clawion only auto-executes low-risk remediations today:
+- a structured incident object instead of loose logs
+- explicit runbooks and risk tiers instead of arbitrary shell execution
+- approval and replay as first-class features
+- LLM reasoning for explanation, not privileged decision-making
 
-- restart an unhealthy Docker container and verify it becomes healthy again
+## 3-Minute Quickstart
 
-Higher-risk runbooks become approval-gated incidents:
-
-- restart a failed systemd unit
-- prune Docker images
-- restore from backup
-
-## Quickstart
-
-Clawion is intentionally Bun-only.
+### 1. Install dependencies
 
 ```bash
 bun install
-bun run selftest
 ```
 
-### Run a one-shot heartbeat
+### 2. Initialize config
 
 ```bash
-bun run src/cli.ts status --json
+bun run src/cli.ts init --config .clawion.local.json
 ```
 
-### Browse incidents from the CLI
+### 3. Configure Feishu/Lark
 
 ```bash
-bun run src/cli.ts incidents list --json
-bun run src/cli.ts incidents show <incident-id> --json
-bun run src/cli.ts incidents replay <incident-id>
+bun run src/cli.ts channels feishu connect \
+  --config .clawion.local.json \
+  --app-id cli_xxx \
+  --app-secret secret_xxx \
+  --target chat_id:oc_xxx \
+  --callback-token verify_xxx \
+  --encrypt-key encrypt_xxx
 ```
 
-### Approve, reject, or snooze incident actions
+### 4. Verify the Feishu channel
 
 ```bash
-bun run src/cli.ts approvals approve <incident-id> --json
-bun run src/cli.ts approvals reject <incident-id> --json
-bun run src/cli.ts approvals snooze <incident-id> --json
+bun run src/cli.ts channels feishu verify --config .clawion.local.json --json
 ```
 
-### Start the local incident API
+### 5. Verify the LLM endpoint
+
+This uses the `llm` section in your config file. The first implementation targets OpenAI-compatible APIs.
 
 ```bash
-bun run src/cli.ts daemon serve --port 8787
+bun run src/cli.ts llm test --config .clawion.local.json --json
 ```
 
-Available routes:
+### 6. Start the local incident API
 
+```bash
+bun run src/cli.ts daemon serve --config .clawion.local.json --port 8787
+```
+
+Useful endpoints:
+
+- `GET /healthz`
+- `GET /readyz`
 - `GET /api/incidents`
 - `GET /api/incidents/:id`
 - `GET /api/incidents/:id/replay`
 - `POST /api/incidents/:id/approve`
 - `POST /api/incidents/:id/reject`
 - `POST /api/incidents/:id/snooze`
+- `POST /webhooks/feishu/card-action`
 - `GET /api/stream`
 
-### Configure Feishu/Lark delivery
+## Demo Flow
+
+Clawion ships with a demo stack that is deliberately easy to break.
 
 ```bash
-bun run src/cli.ts channels feishu connect \
-  --app-id cli_xxx \
-  --app-secret secret_xxx \
-  --target feishu:ops-room \
-  --approval-operator ou_xxx \
-  --severity-threshold high \
-  --dedupe-window-ms 300000
+docker compose -f demo/docker-compose.yml up -d
+docker exec clawion-demo-api sh -lc 'touch /tmp/clawion-break'
 ```
 
-Clawion currently ships a Feishu/Lark-first channel interface and card renderer.
-The first production-facing workflow is:
-
-1. Clawion opens an incident
-2. Clawion renders a structured Feishu card
-3. the operator approves, rejects, or snoozes
-4. Clawion updates the incident timeline and replay trail
-
-### Seed a demo incident
+Then run a heartbeat:
 
 ```bash
-bun run src/cli.ts demo up
+bun run src/cli.ts status --config .clawion.local.json --json
+```
+
+If you want to seed the incident flow without a live host, you can still inject demo incidents directly:
+
+```bash
 bun run src/cli.ts demo inject systemd-failed --json
 bun run src/cli.ts incidents list --json
-bun run src/cli.ts demo reset
 ```
+
+See [demo/README.md](/Users/swamartin/workspace/projects/Clawion/demo/README.md) for the full demo lifecycle.
 
 ## Current CLI Surface
 
+- `clawion init`
+- `clawion doctor`
+- `clawion llm test`
 - `clawion findings`
 - `clawion status`
-- `clawion doctor`
-- `clawion run <playbook>`
-- `clawion approve <job>`
-- `clawion history`
 - `clawion incidents list`
 - `clawion incidents show <incident-id>`
 - `clawion incidents replay <incident-id>`
@@ -131,28 +126,52 @@ bun run src/cli.ts demo reset
 - `clawion approvals reject <incident-id>`
 - `clawion approvals snooze <incident-id>`
 - `clawion channels feishu connect`
-- `clawion demo up|inject|reset`
+- `clawion channels feishu verify`
+- `clawion demo up|break|inject|reset`
 - `clawion daemon serve`
+- `clawion daemon install`
+- `clawion run <playbook>`
+- `clawion approve <job>`
+- `clawion history`
+
+## Config Model
+
+The config file is explicit and designed for self-hosted operation:
+
+- `llm`
+  provider, base URL, API key, model, timeout
+- `feishu`
+  app ID, app secret, target, approval operators, callback token, encrypt key
+- `daemon`
+  heartbeat interval, dedupe window, log level
+- `callbacks`
+  public base URL and Feishu webhook path
+- `storage`
+  config path, SQLite path, log path
+
+## Systemd Install
+
+Generate a host-level service file:
+
+```bash
+bun run src/cli.ts daemon install \
+  --config /etc/clawion/clawion.json \
+  --output ./clawion.service
+```
+
+This writes a ready-to-review systemd unit that runs the API daemon with your config path.
 
 ## Safety Model
 
-Clawion is deliberately opinionated about safety:
+Clawion is deliberately conservative:
 
-- runbooks are command-allowlisted
-- destructive actions stay approval-gated
-- verification decides whether an action is actually resolved
-- every action leaves a timeline trail
-- incident replay is treated as a first-class artifact, not an afterthought
-- LLM-style explanation is planned for summarization, not for privileged execution decisions
+- playbooks are explicit and command-scoped
+- LLM output explains and summarizes; it does not choose privileged actions
+- high-risk actions remain approval-gated
+- verification decides whether a runbook truly resolved the incident
+- replay and postmortem output are treated as core product features
 
 ## Testing
-
-The repository uses a TDD-oriented test layout:
-
-- unit tests for finding generation, policy decisions, backup guards, and Feishu card rendering
-- integration tests for guarded execution behavior
-- CLI flow tests for incidents, approvals, demo commands, and daemon serve
-- API tests for incident listing, replay, approval actions, and SSE
 
 Run the full verification pipeline:
 
@@ -160,4 +179,12 @@ Run the full verification pipeline:
 bun run selftest
 ```
 
-See [tests/README.md](/Users/swamartin/.config/superpowers/worktrees/Clawion/codex-incident-feishu-v1/tests/README.md) for the test map.
+The suite covers:
+
+- config loading and persistence
+- snapshot-to-finding logic
+- execution policy and guarded runbooks
+- incident API routes and SSE
+- LLM analysis integration with graceful fallback
+- Feishu card sending, webhook signature validation, and callback handling
+- CLI flows for init, verify, incidents, approvals, demo, and daemon install

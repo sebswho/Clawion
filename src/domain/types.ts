@@ -6,8 +6,11 @@ export type RestoreScope = "memory" | "project";
 export type IncidentStatus = "open" | "waiting-approval" | "resolved" | "blocked" | "rejected" | "snoozed";
 export type ApprovalDecisionStatus = "pending" | "approved" | "rejected" | "snoozed";
 export type HypothesisConfidence = "low" | "medium" | "high";
+export type DecisionSource = "auto-policy" | "operator" | "manual-cli" | "system";
+export type LlmPurpose = "incident-analysis" | "postmortem-summary" | "connectivity-test";
 export type TimelineEventKind =
   | "incident.created"
+  | "analysis.generated"
   | "notification.sent"
   | "approval.requested"
   | "approval.approved"
@@ -102,6 +105,8 @@ export interface ExecutionRecord {
 export interface HistoryStore {
   append(record: ExecutionRecord): Promise<void>;
   list(): Promise<ExecutionRecord[]>;
+  appendLlmCall?(record: LlmCallRecord): Promise<void>;
+  listLlmCalls?(): Promise<LlmCallRecord[]>;
 }
 
 export interface Signal {
@@ -173,6 +178,35 @@ export interface Postmortem {
   followUps: string[];
 }
 
+export interface IncidentAnalysis {
+  summary: string;
+  diagnosis: string;
+  operatorBrief: string;
+  confidence: HypothesisConfidence;
+  suggestedActions: string[];
+  nextSteps: string[];
+  whySafe: string;
+  degraded: boolean;
+  source: "llm" | "fallback";
+  provider?: string;
+  model?: string;
+  generatedAt: string;
+}
+
+export interface NotificationReceipt {
+  channel: "feishu";
+  messageId: string;
+  target: string;
+  updatedAt?: string;
+}
+
+export interface ResolutionSummary {
+  generatedAt: string;
+  outcome: IncidentStatus;
+  summary: string;
+  nextSteps: string[];
+}
+
 export interface Incident {
   id: string;
   fingerprint: string;
@@ -187,9 +221,13 @@ export interface Incident {
   sourceFinding: Finding;
   hypothesis: Hypothesis;
   proposal: RunbookProposal;
+  analysis: IncidentAnalysis;
   approvalRequest?: ApprovalRequest;
   actionAttempt?: ActionAttempt;
   executionRecordId?: string;
+  notificationReceipt?: NotificationReceipt;
+  decisionSource?: DecisionSource;
+  resolutionSummary?: ResolutionSummary;
   postmortem?: Postmortem;
   timeline: TimelineEvent[];
 }
@@ -207,6 +245,8 @@ export interface FeishuConfig {
   };
   severityThreshold: Severity;
   dedupeWindowMs: number;
+  callbackToken?: string;
+  encryptKey?: string;
 }
 
 export interface IncidentStore {
@@ -219,6 +259,51 @@ export interface IncidentStore {
 }
 
 export type ClawionStore = HistoryStore & IncidentStore;
+
+export interface LlmCallRecord {
+  id: string;
+  timestamp: string;
+  provider: string;
+  model: string;
+  purpose: LlmPurpose;
+  inputSummary: string;
+  outputSummary: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  ok: boolean;
+  error?: string;
+}
+
+export interface ClawionConfig {
+  version: 1;
+  llm: {
+    provider: string;
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    timeoutMs: number;
+  };
+  feishu: FeishuConfig;
+  daemon: {
+    heartbeatIntervalMs: number;
+    dedupeWindowMs: number;
+    logLevel: "debug" | "info" | "warn" | "error";
+  };
+  host: {
+    supportedOs: string[];
+    runtime: "bun";
+  };
+  callbacks: {
+    publicBaseUrl?: string;
+    feishuWebhookPath: string;
+  };
+  storage: {
+    configPath: string;
+    sqlitePath: string;
+    logPath: string;
+  };
+}
 
 export interface DoctorCheck {
   id: string;

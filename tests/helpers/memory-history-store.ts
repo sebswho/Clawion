@@ -1,19 +1,28 @@
-import type { ClawionStore, ExecutionRecord, FeishuConfig, Incident } from "../../src/domain/types.ts";
+import type { ClawionStore, ExecutionRecord, FeishuConfig, Incident, LlmCallRecord } from "../../src/domain/types.ts";
 
 export function createMemoryHistoryStore(): ClawionStore & {
   records: ExecutionRecord[];
   incidents: Incident[];
   feishuConfig: FeishuConfig | null;
+  llmCalls: LlmCallRecord[];
 } {
   const records: ExecutionRecord[] = [];
   const incidents: Incident[] = [];
+  const llmCalls: LlmCallRecord[] = [];
   let feishuConfig: FeishuConfig | null = null;
   return {
     records,
     incidents,
     feishuConfig,
+    llmCalls,
     async append(record) {
       records.push(record);
+    },
+    async appendLlmCall(record) {
+      llmCalls.push(record);
+    },
+    async listLlmCalls() {
+      return [...llmCalls];
     },
     async list() {
       return [...records];

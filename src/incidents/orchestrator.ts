@@ -1,14 +1,17 @@
 import { createId } from "../domain/ids.ts";
 import type {
   ClawionStore,
+  DecisionSource,
   ExecutionRecord,
   Finding,
   Incident,
   Postmortem,
+  ResolutionSummary,
   TimelineEvent,
   TimelineEventKind
 } from "../domain/types.ts";
 import { executePlaybookForFinding } from "../executor/execute-playbook.ts";
+import { createFallbackIncidentAnalysis, type IncidentAnalyzer } from "../llm/analyzer.ts";
 import { decideExecutionPolicy } from "../policy/engine.ts";
 import { getPlaybookManifest } from "../playbooks/registry.ts";
 import type { ShellAdapter } from "../system/shell.ts";
@@ -29,16 +32,34 @@ function createTimelineEvent(kind: TimelineEventKind, title: string, body: strin
   };
 }
 
+function buildResolutionSummary(incident: Incident): ResolutionSummary {
+  const nextSteps =
+    incident.status === "blocked"
+      ? ["Inspect verification evidence and logs before retrying."]
+      : incident.status === "rejected"
+        ? ["Review the proposed playbook manually before attempting a retry."]
+        : incident.status === "snoozed"
+          ? ["Re-evaluate the incident when the snooze window expires."]
+          : ["Keep the service under observation."];
+
+  return {
+    generatedAt: nowIso(),
+    outcome: incident.status,
+    summary: `${incident.summary} is now ${incident.status}.`,
+    nextSteps
+  };
+}
+
 function buildPostmortem(incident: Incident, execution?: ExecutionRecord): Postmortem {
   return {
     generatedAt: nowIso(),
     summary: `${incident.summary} on ${incident.resource}`,
-    rootCause: incident.hypothesis.summary,
+    rootCause: incident.analysis.diagnosis,
     impact: incident.proposal.blastRadius,
     actionsTaken: execution
       ? [`Executed ${incident.proposal.playbookId}`, execution.verificationResult.summary]
       : [`No action executed for incident status ${incident.status}`],
-    followUps: incident.status === "blocked" ? ["Inspect verification evidence and logs before retrying."] : ["Keep the service under observation."]
+    followUps: buildResolutionSummary(incident).nextSteps
   };
 }
 
@@ -51,11 +72,12 @@ function buildIncident(finding: Finding): Incident | null {
   const manifest = getPlaybookManifest(playbookId);
   const policy = decideExecutionPolicy(finding, manifest);
   const createdAt = nowIso();
+  const status = policy.requiresApproval ? "waiting-approval" : "open";
 
-  const incident: Incident = {
+  return {
     id: createId("incident"),
     fingerprint: `${finding.kind}:${finding.resource}:${playbookId}`,
-    status: policy.requiresApproval ? "waiting-approval" : policy.mode === "safe-auto" ? "open" : "open",
+    status,
     severity: finding.severity,
     resource: finding.resource,
     service: manifest.domain,
@@ -89,6 +111,20 @@ function buildIncident(finding: Finding): Incident | null {
       operatorExplanation: manifest.operatorExplanation,
       cooldownMs: policy.cooldownMs
     },
+    analysis: {
+      summary: `Clawion is preparing an incident analysis for ${finding.summary.toLowerCase()}.`,
+      diagnosis: `The signal ${finding.kind} matched the ${playbookId} runbook.`,
+      operatorBrief: manifest.operatorExplanation,
+      confidence: policy.requiresApproval ? "medium" : "high",
+      suggestedActions: [manifest.operatorExplanation],
+      nextSteps: policy.requiresApproval
+        ? ["Wait for operator approval in Feishu before running the playbook."]
+        : ["Run the low-risk playbook and verify the service recovers."],
+      whySafe: manifest.whySafe,
+      degraded: true,
+      source: "fallback",
+      generatedAt: createdAt
+    },
     approvalRequest: policy.requiresApproval
       ? {
           id: createId("approval"),
@@ -97,20 +133,41 @@ function buildIncident(finding: Finding): Incident | null {
           requestedAt: createdAt
         }
       : undefined,
+    decisionSource: policy.requiresApproval ? "operator" : "auto-policy",
     timeline: [createTimelineEvent("incident.created", "Incident created", finding.summary)]
   };
+}
 
-  if (incident.approvalRequest) {
-    incident.timeline.push(
-      createTimelineEvent(
-        "approval.requested",
-        "Approval requested",
-        `Clawion requires operator approval before running ${playbookId}.`
-      )
+async function analyzeIncident(
+  incident: Incident,
+  store: ClawionStore,
+  analyzer?: IncidentAnalyzer
+): Promise<void> {
+  const recentExecutions = await store.list();
+  try {
+    if (!analyzer) {
+      incident.analysis = createFallbackIncidentAnalysis(incident);
+    } else {
+      const result = await analyzer.analyzeIncident({
+        incident,
+        recentExecutions
+      });
+      incident.analysis = result.analysis;
+      if (result.callRecord) {
+        await store.appendLlmCall?.(result.callRecord);
+      }
+    }
+  } catch (error) {
+    incident.analysis = createFallbackIncidentAnalysis(
+      incident,
+      error instanceof Error ? error.message : String(error)
     );
   }
 
-  return incident;
+  incident.timeline.push(
+    createTimelineEvent("analysis.generated", "Analysis generated", incident.analysis.summary)
+  );
+  incident.updatedAt = nowIso();
 }
 
 async function notifyIncident(
@@ -124,6 +181,12 @@ async function notifyIncident(
     return null;
   }
 
+  incident.notificationReceipt = {
+    channel: "feishu",
+    messageId: receipt.messageId,
+    target: receipt.target,
+    updatedAt: nowIso()
+  };
   incident.timeline.push(
     createTimelineEvent(
       "notification.sent",
@@ -135,10 +198,32 @@ async function notifyIncident(
   return receipt;
 }
 
-function applyExecutionOutcome(incident: Incident, execution: ExecutionRecord): Incident {
+async function refreshFeishuCard(incident: Incident, store: ClawionStore, feishu: FeishuChannel): Promise<void> {
+  if (!incident.notificationReceipt) {
+    return;
+  }
+
+  const config = await store.getFeishuConfig?.();
+  const receipt: FeishuCardReceipt = {
+    ...incident.notificationReceipt,
+    card: {}
+  };
+  await feishu.updateIncidentCard(incident, receipt, config ?? null);
+  incident.notificationReceipt.updatedAt = nowIso();
+}
+
+function applyExecutionOutcome(
+  incident: Incident,
+  execution: ExecutionRecord,
+  decisionSource: DecisionSource
+): Incident {
   const status = execution.decision === "executed" && execution.verificationResult.ok ? "resolved" : "blocked";
   incident.status = status;
+  incident.decisionSource = decisionSource;
   incident.executionRecordId = execution.id;
+  incident.timeline.push(
+    createTimelineEvent("action.started", "Runbook started", `Running ${incident.proposal.playbookId}.`)
+  );
   incident.actionAttempt = {
     id: createId("action"),
     status: execution.decision === "executed" ? "executed" : "blocked",
@@ -155,6 +240,7 @@ function applyExecutionOutcome(incident: Incident, execution: ExecutionRecord): 
       `${incident.proposal.playbookId}: ${execution.verificationResult.summary}`
     )
   );
+  incident.resolutionSummary = buildResolutionSummary(incident);
   incident.postmortem = buildPostmortem(incident, execution);
   incident.timeline.push(
     createTimelineEvent("postmortem.generated", "Postmortem generated", incident.postmortem.summary)
@@ -163,21 +249,28 @@ function applyExecutionOutcome(incident: Incident, execution: ExecutionRecord): 
   return incident;
 }
 
+async function finishIncidentMutation(incident: Incident, store: ClawionStore, feishu: FeishuChannel): Promise<void> {
+  await store.upsertIncident(incident);
+  await refreshFeishuCard(incident, store, feishu);
+}
+
 export async function processFindingIntoIncident(options: {
   shell: ShellAdapter;
   store: ClawionStore;
   feishu: FeishuChannel;
   finding: Finding;
+  llm?: IncidentAnalyzer;
 }): Promise<{ incident: Incident; execution?: ExecutionRecord } | null> {
   const incident = buildIncident(options.finding);
   if (!incident) {
     return null;
   }
 
+  await analyzeIncident(incident, options.store, options.llm);
   await notifyIncident(incident, options.store, options.feishu);
 
   if (incident.proposal.requiresApproval) {
-    await options.store.upsertIncident(incident);
+    await finishIncidentMutation(incident, options.store, options.feishu);
     return { incident };
   }
 
@@ -189,8 +282,8 @@ export async function processFindingIntoIncident(options: {
     manifest
   });
 
-  applyExecutionOutcome(incident, execution);
-  await options.store.upsertIncident(incident);
+  applyExecutionOutcome(incident, execution, "auto-policy");
+  await finishIncidentMutation(incident, options.store, options.feishu);
   return { incident, execution };
 }
 
@@ -214,6 +307,7 @@ export async function approveIncident(options: {
   incident.approvalRequest.operatorId = options.operatorId;
   incident.approvalRequest.note = options.note;
   incident.approvalRequest.resolvedAt = nowIso();
+  incident.decisionSource = "operator";
   incident.timeline.push(
     createTimelineEvent("approval.approved", "Approval granted", options.note ?? "Operator approved the runbook.")
   );
@@ -227,14 +321,8 @@ export async function approveIncident(options: {
     approved: true
   });
 
-  applyExecutionOutcome(incident, execution);
-  await options.store.upsertIncident(incident);
-
-  const config = await options.store.getFeishuConfig?.();
-  const receipt = await options.feishu.sendIncidentCard(incident, config ?? null);
-  if (receipt) {
-    await options.feishu.updateIncidentCard(incident, receipt, config ?? null);
-  }
+  applyExecutionOutcome(incident, execution, "operator");
+  await finishIncidentMutation(incident, options.store, options.feishu);
 
   return { incident, execution };
 }
@@ -242,6 +330,7 @@ export async function approveIncident(options: {
 export async function rejectIncident(options: {
   incidentId: string;
   store: ClawionStore;
+  feishu?: FeishuChannel;
   operatorId?: string;
   note?: string;
 }): Promise<Incident> {
@@ -251,10 +340,12 @@ export async function rejectIncident(options: {
   }
 
   incident.status = "rejected";
+  incident.decisionSource = "operator";
   incident.approvalRequest.status = "rejected";
   incident.approvalRequest.operatorId = options.operatorId;
   incident.approvalRequest.note = options.note;
   incident.approvalRequest.resolvedAt = nowIso();
+  incident.resolutionSummary = buildResolutionSummary(incident);
   incident.postmortem = buildPostmortem(incident);
   incident.timeline.push(
     createTimelineEvent("approval.rejected", "Approval rejected", options.note ?? "Operator rejected the proposed action.")
@@ -264,12 +355,16 @@ export async function rejectIncident(options: {
   );
   incident.updatedAt = nowIso();
   await options.store.upsertIncident(incident);
+  if (options.feishu) {
+    await refreshFeishuCard(incident, options.store, options.feishu);
+  }
   return incident;
 }
 
 export async function snoozeIncident(options: {
   incidentId: string;
   store: ClawionStore;
+  feishu?: FeishuChannel;
   operatorId?: string;
   minutes?: number;
   note?: string;
@@ -282,11 +377,13 @@ export async function snoozeIncident(options: {
   const minutes = options.minutes ?? 30;
   const snoozedUntil = new Date(Date.now() + minutes * 60_000).toISOString();
   incident.status = "snoozed";
+  incident.decisionSource = "operator";
   incident.approvalRequest.status = "snoozed";
   incident.approvalRequest.operatorId = options.operatorId;
   incident.approvalRequest.note = options.note;
   incident.approvalRequest.resolvedAt = nowIso();
   incident.approvalRequest.snoozedUntil = snoozedUntil;
+  incident.resolutionSummary = buildResolutionSummary(incident);
   incident.timeline.push(
     createTimelineEvent(
       "approval.snoozed",
@@ -296,6 +393,9 @@ export async function snoozeIncident(options: {
   );
   incident.updatedAt = nowIso();
   await options.store.upsertIncident(incident);
+  if (options.feishu) {
+    await refreshFeishuCard(incident, options.store, options.feishu);
+  }
   return incident;
 }
 
@@ -309,6 +409,7 @@ export function renderIncidentReplay(incident: Incident): string {
     `- Resource: ${incident.resource}`,
     `- Summary: ${incident.summary}`,
     `- Playbook: ${incident.proposal.playbookId}`,
+    `- Analysis: ${incident.analysis.summary}`,
     "",
     "## Timeline"
   ];
