@@ -12,6 +12,7 @@ const PLAYBOOKS: Record<string, PlaybookManifest> = {
     operatorExplanation: "Clawion wants to inspect disk usage and large log directories before suggesting cleanup.",
     allowedCommands: ["df", "du"],
     allowedPaths: ["/var/log", "/tmp"],
+    variables: {},
     prechecks: [{ command: "df -h /", description: "Show root filesystem usage" }],
     steps: [{ command: "du -sh /var/log/* 2>/dev/null | sort -h | tail -n 10", description: "Inspect largest log directories" }],
     verify: [{ command: "df -h /", description: "Re-check root filesystem usage" }],
@@ -29,6 +30,12 @@ const PLAYBOOKS: Record<string, PlaybookManifest> = {
     operatorExplanation: "The service is already failed. Clawion can attempt a targeted restart after your approval.",
     allowedCommands: ["systemctl"],
     allowedPaths: [],
+    variables: {
+      unitName: {
+        kind: "shell-token",
+        maxLength: 128
+      }
+    },
     prechecks: [{ command: "systemctl is-active {{unitName}}", description: "Check current unit state" }],
     steps: [{ command: "systemctl restart {{unitName}}", description: "Restart the failed unit" }],
     verify: [{ command: "systemctl is-active {{unitName}}", description: "Verify the unit is active" }],
@@ -46,6 +53,12 @@ const PLAYBOOKS: Record<string, PlaybookManifest> = {
     operatorExplanation: "The container health check is failing. Clawion can safely try a targeted restart first.",
     allowedCommands: ["docker"],
     allowedPaths: [],
+    variables: {
+      containerName: {
+        kind: "shell-token",
+        maxLength: 128
+      }
+    },
     prechecks: [],
     steps: [{ command: "docker restart {{containerName}}", description: "Restart the unhealthy container" }],
     verify: [{ command: "docker inspect {{containerName}} --format {{json .State.Health.Status}}", description: "Verify container health is healthy" }],
@@ -63,6 +76,7 @@ const PLAYBOOKS: Record<string, PlaybookManifest> = {
     operatorExplanation: "Docker disk usage is high. Clawion can reclaim space by pruning unused images after approval.",
     allowedCommands: ["docker"],
     allowedPaths: [],
+    variables: {},
     prechecks: [{ command: "docker system df", description: "Inspect Docker disk usage" }],
     steps: [{ command: "docker image prune -f", description: "Prune unused images" }],
     verify: [{ command: "docker system df", description: "Verify reclaimed Docker disk usage" }],
@@ -80,6 +94,7 @@ const PLAYBOOKS: Record<string, PlaybookManifest> = {
     operatorExplanation: "Nginx looks unhealthy but the config can be validated before any reload is attempted.",
     allowedCommands: ["nginx", "systemctl"],
     allowedPaths: [],
+    variables: {},
     prechecks: [{ command: "nginx -t", description: "Validate nginx config before reload" }],
     steps: [{ command: "systemctl reload nginx", description: "Reload nginx" }],
     verify: [{ command: "systemctl is-active nginx", description: "Verify nginx is active" }],
@@ -97,6 +112,12 @@ const PLAYBOOKS: Record<string, PlaybookManifest> = {
     operatorExplanation: "Users are seeing upstream failures. Clawion can gather the most relevant evidence first.",
     allowedCommands: ["curl", "journalctl", "docker"],
     allowedPaths: [],
+    variables: {
+      targetUrl: {
+        kind: "url",
+        maxLength: 2048
+      }
+    },
     prechecks: [],
     steps: [
       { command: "curl -I {{targetUrl}}", description: "Check upstream response headers" },
@@ -117,6 +138,7 @@ const PLAYBOOKS: Record<string, PlaybookManifest> = {
     operatorExplanation: "This is a high-risk restore operation and always requires an explicit operator decision.",
     allowedCommands: ["tar", "sha256sum", "cp", "mkdir", "openclaw"],
     allowedPaths: ["workspace/*", "extensions/*", "skills/*", "prompts/*", "tools/*", "logs/*", "openclaw.json"],
+    variables: {},
     prechecks: [],
     steps: [],
     verify: [],

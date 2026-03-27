@@ -57,7 +57,8 @@ declare const Bun: {
   };
   serve(options: {
     port: number;
-    fetch(request: Request): Response | Promise<Response>;
+    hostname?: string;
+    fetch(request: Request, server?: BunServer): Response | Promise<Response>;
   }): BunServer;
 };
 

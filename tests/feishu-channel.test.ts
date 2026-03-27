@@ -143,4 +143,56 @@ describe("feishu channel", () => {
       encryptKey: "wrong"
     })).toBe(false);
   });
+
+  test("coalesces concurrent tenant token refreshes", async () => {
+    let authRequests = 0;
+    const channel = new HttpFeishuChannel({
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/open-apis/auth/v3/tenant_access_token/internal")) {
+          authRequests += 1;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return Response.json({
+            code: 0,
+            tenant_access_token: "tenant-token"
+          });
+        }
+
+        if (url.includes("/open-apis/im/v1/messages?receive_id_type=chat_id")) {
+          return Response.json({
+            code: 0,
+            data: {
+              message_id: "om_123"
+            }
+          });
+        }
+
+        throw new Error(`Unexpected Feishu request: ${url} ${init?.method ?? "GET"}`);
+      }
+    });
+
+    const incident = JSON.parse((await runCli(["demo", "inject", "systemd-failed", "--json"], {
+      shell: createFakeShell({}),
+      history: createMemoryHistoryStore(),
+      feishu: new NoopFeishuChannel()
+    })).stdout).incident;
+
+    const config = {
+      appId: "cli_demo",
+      appSecret: "secret_demo",
+      domain: "feishu" as const,
+      tenantMode: "china" as const,
+      defaultChatTarget: "chat_id:oc_demo_ops",
+      approvalOperators: [],
+      severityThreshold: "high" as const,
+      dedupeWindowMs: 300_000
+    };
+
+    await Promise.all([
+      channel.sendIncidentCard(incident, config),
+      channel.sendIncidentCard(incident, config)
+    ]);
+
+    expect(authRequests).toBe(1);
+  });
 });

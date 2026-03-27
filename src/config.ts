@@ -47,6 +47,10 @@ function envConfig(env: Record<string, string | undefined>): Partial<ClawionConf
   const llmTimeoutMs = readEnvNumber(env, "CLAWION_LLM_TIMEOUT_MS");
   const heartbeatIntervalMs = readEnvNumber(env, "CLAWION_DAEMON_HEARTBEAT_INTERVAL_MS");
   const dedupeWindowMs = readEnvNumber(env, "CLAWION_DAEMON_DEDUPE_WINDOW_MS");
+  const actionRateLimitWindowMs = readEnvNumber(env, "CLAWION_API_ACTION_RATE_LIMIT_WINDOW_MS");
+  const actionRateLimitMax = readEnvNumber(env, "CLAWION_API_ACTION_RATE_LIMIT_MAX");
+  const webhookRateLimitWindowMs = readEnvNumber(env, "CLAWION_API_WEBHOOK_RATE_LIMIT_WINDOW_MS");
+  const webhookRateLimitMax = readEnvNumber(env, "CLAWION_API_WEBHOOK_RATE_LIMIT_MAX");
 
   const output: Partial<ClawionConfig> = {};
 
@@ -83,6 +87,24 @@ function envConfig(env: Record<string, string | undefined>): Partial<ClawionConf
   }
 
   if (
+    env.CLAWION_FEISHU_APP_SECRET ||
+    env.CLAWION_FEISHU_CALLBACK_TOKEN ||
+    env.CLAWION_FEISHU_ENCRYPT_KEY
+  ) {
+    const feishuPatch: Partial<ClawionConfig["feishu"]> = {};
+    if (env.CLAWION_FEISHU_APP_SECRET) {
+      feishuPatch.appSecret = env.CLAWION_FEISHU_APP_SECRET;
+    }
+    if (env.CLAWION_FEISHU_CALLBACK_TOKEN) {
+      feishuPatch.callbackToken = env.CLAWION_FEISHU_CALLBACK_TOKEN;
+    }
+    if (env.CLAWION_FEISHU_ENCRYPT_KEY) {
+      feishuPatch.encryptKey = env.CLAWION_FEISHU_ENCRYPT_KEY;
+    }
+    output.feishu = feishuPatch as ClawionConfig["feishu"];
+  }
+
+  if (
     heartbeatIntervalMs !== undefined ||
     dedupeWindowMs !== undefined ||
     env.CLAWION_LOG_LEVEL
@@ -98,6 +120,36 @@ function envConfig(env: Record<string, string | undefined>): Partial<ClawionConf
       daemonPatch.logLevel = env.CLAWION_LOG_LEVEL as ClawionConfig["daemon"]["logLevel"];
     }
     output.daemon = daemonPatch as ClawionConfig["daemon"];
+  }
+
+  if (
+    env.CLAWION_API_BIND_HOST ||
+    env.CLAWION_API_BEARER_TOKEN ||
+    actionRateLimitWindowMs !== undefined ||
+    actionRateLimitMax !== undefined ||
+    webhookRateLimitWindowMs !== undefined ||
+    webhookRateLimitMax !== undefined
+  ) {
+    const apiPatch: Partial<ClawionConfig["api"]> = {};
+    if (env.CLAWION_API_BIND_HOST) {
+      apiPatch.bindHost = env.CLAWION_API_BIND_HOST;
+    }
+    if (env.CLAWION_API_BEARER_TOKEN) {
+      apiPatch.bearerToken = env.CLAWION_API_BEARER_TOKEN;
+    }
+    if (actionRateLimitWindowMs !== undefined) {
+      apiPatch.actionRateLimitWindowMs = actionRateLimitWindowMs;
+    }
+    if (actionRateLimitMax !== undefined) {
+      apiPatch.actionRateLimitMax = actionRateLimitMax;
+    }
+    if (webhookRateLimitWindowMs !== undefined) {
+      apiPatch.webhookRateLimitWindowMs = webhookRateLimitWindowMs;
+    }
+    if (webhookRateLimitMax !== undefined) {
+      apiPatch.webhookRateLimitMax = webhookRateLimitMax;
+    }
+    output.api = apiPatch as ClawionConfig["api"];
   }
 
   return output;
@@ -137,6 +189,13 @@ export function createDefaultConfig(options?: { configPath?: string }): ClawionC
     callbacks: {
       feishuWebhookPath: "/webhooks/feishu/card-action"
     },
+    api: {
+      bindHost: "127.0.0.1",
+      actionRateLimitWindowMs: 60_000,
+      actionRateLimitMax: 10,
+      webhookRateLimitWindowMs: 60_000,
+      webhookRateLimitMax: 30
+    },
     storage: {
       configPath,
       sqlitePath: defaultSqlitePath(),
@@ -171,7 +230,10 @@ export async function saveClawionConfig(config: ClawionConfig, configPath = conf
   mkdirSync(dirname(configPath), { recursive: true });
   const serialized = JSON.stringify(
     config,
-    (_key, value) => {
+    (key, value) => {
+      if (key === "apiKey" || key === "appSecret" || key === "callbackToken" || key === "encryptKey" || key === "bearerToken") {
+        return undefined;
+      }
       if (value === undefined) {
         return undefined;
       }

@@ -37,6 +37,13 @@ export interface PlaybookCommand {
   description: string;
 }
 
+export type PlaybookVariableKind = "shell-token" | "url";
+
+export interface PlaybookVariableSchema {
+  kind: PlaybookVariableKind;
+  maxLength?: number;
+}
+
 export interface PlaybookApproval {
   required: boolean;
   confirmationText?: string;
@@ -53,6 +60,7 @@ export interface PlaybookManifest {
   operatorExplanation: string;
   allowedCommands: string[];
   allowedPaths: string[];
+  variables: Record<string, PlaybookVariableSchema>;
   prechecks: PlaybookCommand[];
   steps: PlaybookCommand[];
   verify: PlaybookCommand[];
@@ -297,6 +305,14 @@ export interface ClawionConfig {
   callbacks: {
     publicBaseUrl?: string;
     feishuWebhookPath: string;
+  };
+  api: {
+    bindHost: string;
+    bearerToken?: string;
+    actionRateLimitWindowMs: number;
+    actionRateLimitMax: number;
+    webhookRateLimitWindowMs: number;
+    webhookRateLimitMax: number;
   };
   storage: {
     configPath: string;

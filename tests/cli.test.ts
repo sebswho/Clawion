@@ -56,8 +56,8 @@ describe("cli", () => {
       "nginx -t": { exitCode: 0, stderr: "syntax is ok" },
       "df -Pk /": { exitCode: 0, stdout: "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 40 60 40% /\n" },
       "free": { exitCode: 0, stdout: "Mem: 100 40 60" },
-      "docker restart api": { exitCode: 0, stdout: "api" },
-      "docker inspect api --format {{json .State.Health.Status}}": { exitCode: 0, stdout: '"healthy"' }
+      "docker restart 'api'": { exitCode: 0, stdout: "api" },
+      "docker inspect 'api' --format {{json .State.Health.Status}}": { exitCode: 0, stdout: '"healthy"' }
     });
 
     const result = await runCli(["status", "--json"], {
@@ -89,8 +89,8 @@ describe("cli", () => {
       "nginx -t": { exitCode: 0, stderr: "syntax is ok" },
       "df -Pk /": { exitCode: 0, stdout: "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 40 60 40% /\n" },
       "free": { exitCode: 0, stdout: "Mem: 100 40 60" },
-      "docker restart api": { exitCode: 0, stdout: "api" },
-      "docker inspect api --format {{json .State.Health.Status}}": { exitCode: 0, stdout: '"healthy"' }
+      "docker restart 'api'": { exitCode: 0, stdout: "api" },
+      "docker inspect 'api' --format {{json .State.Health.Status}}": { exitCode: 0, stdout: '"healthy"' }
     });
 
     const statusResult = await runCli(["status", "--json"], {
@@ -143,8 +143,8 @@ describe("cli", () => {
       "nginx -t": { exitCode: 0, stderr: "syntax is ok" },
       "df -Pk /": { exitCode: 0, stdout: "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 40 60 40% /\n" },
       "free": { exitCode: 0, stdout: "Mem: 100 40 60" },
-      "systemctl is-active nginx.service": { exitCode: 0, stdout: "inactive" },
-      "systemctl restart nginx.service": { exitCode: 0, stdout: "" }
+      "systemctl is-active 'nginx.service'": { exitCode: 0, stdout: "inactive" },
+      "systemctl restart 'nginx.service'": { exitCode: 0, stdout: "" }
     });
 
     const statusResult = await runCli(["status", "--json"], {
@@ -377,8 +377,8 @@ describe("cli", () => {
   test("run/approve/history commands support approval-gated jobs", async () => {
     const history = createMemoryHistoryStore();
     const shell = createFakeShell({
-      "systemctl is-active nginx": { exitCode: 0, stdout: "active" },
-      "systemctl restart nginx": { exitCode: 0, stdout: "" }
+      "systemctl is-active 'nginx'": { exitCode: 0, stdout: "active" },
+      "systemctl restart 'nginx'": { exitCode: 0, stdout: "" }
     });
 
     const runResult = await runCli(["run", "systemd.restart_failed_unit", "--unit", "nginx", "--json"], {

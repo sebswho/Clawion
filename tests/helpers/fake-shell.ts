@@ -2,9 +2,12 @@ import type { CommandResult, ShellAdapter } from "../../src/system/shell.ts";
 
 type ResponseMap = Record<string, Partial<CommandResult>>;
 
-export function createFakeShell(responses: ResponseMap): ShellAdapter {
+export function createFakeShell(responses: ResponseMap): ShellAdapter & { commands: string[] } {
+  const commands: string[] = [];
   return {
+    commands,
     async exec(command) {
+      commands.push(command);
       const response = responses[command];
       if (!response) {
         return {

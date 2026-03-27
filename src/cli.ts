@@ -660,11 +660,12 @@ export async function runCli(
           const server = startApiServer(port, {
             shell: runtime.shell,
             store: runtime.store,
-            feishu: runtime.feishu
+            feishu: runtime.feishu,
+            config: runtime.config
           });
           return {
             exitCode: 0,
-            stdout: `API server listening on http://127.0.0.1:${server.port}`,
+            stdout: `API server listening on http://${runtime.config.api.bindHost}:${server.port}`,
             stderr: "",
             server
           };

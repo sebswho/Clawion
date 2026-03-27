@@ -1,6 +1,11 @@
 interface BunServer {
   port: number;
   stop(closeActiveConnections?: boolean): void;
+  requestIP?(request: Request): {
+    address: string;
+    port: number;
+    family: "IPv4" | "IPv6";
+  } | null;
 }
 
 declare const Bun: {
@@ -17,6 +22,7 @@ declare const Bun: {
   };
   serve(options: {
     port: number;
-    fetch(request: Request): Response | Promise<Response>;
+    hostname?: string;
+    fetch(request: Request, server?: BunServer): Response | Promise<Response>;
   }): BunServer;
 };

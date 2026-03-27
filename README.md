@@ -71,9 +71,17 @@ bun run src/cli.ts llm test --config .clawion.local.json --json
 
 ### 6. Start the local incident API
 
+Export an API bearer token before starting the daemon. Clawion keeps read-only routes open locally, but all write routes now require bearer auth.
+
+```bash
+export CLAWION_API_BEARER_TOKEN=replace_me_with_a_long_random_token
+```
+
 ```bash
 bun run src/cli.ts daemon serve --config .clawion.local.json --port 8787
 ```
+
+The daemon now binds to `127.0.0.1` by default. Change `api.bindHost` or `CLAWION_API_BIND_HOST` only if you intentionally want remote access.
 
 Useful endpoints:
 
@@ -87,6 +95,12 @@ Useful endpoints:
 - `POST /api/incidents/:id/snooze`
 - `POST /webhooks/feishu/card-action`
 - `GET /api/stream`
+
+`POST /api/incidents/:id/approve`, `POST /api/incidents/:id/reject`, and `POST /api/incidents/:id/snooze` require:
+
+```bash
+Authorization: Bearer $CLAWION_API_BEARER_TOKEN
+```
 
 ## Demo Flow
 
@@ -145,15 +159,25 @@ See [demo/README.md](/Users/swamartin/.codex/worktrees/78b9/Clawion/demo/README.
 The config file is explicit and designed for self-hosted operation:
 
 - `llm`
-  provider, base URL, API key, model, timeout
+  provider, base URL, model, timeout
 - `feishu`
-  app ID, app secret, target, approval operators, callback token, encrypt key
+  app ID, target, approval operators, callback token, encrypt key
 - `daemon`
   heartbeat interval, dedupe window, log level
 - `callbacks`
   public base URL and Feishu webhook path
+- `api`
+  bind host, bearer token, write-action rate limits, webhook rate limits
 - `storage`
   config path, SQLite path, log path
+
+Sensitive values are no longer written back to the JSON config file. Provide them at runtime through environment variables such as:
+
+- `CLAWION_LLM_API_KEY`
+- `CLAWION_FEISHU_APP_SECRET`
+- `CLAWION_FEISHU_CALLBACK_TOKEN`
+- `CLAWION_FEISHU_ENCRYPT_KEY`
+- `CLAWION_API_BEARER_TOKEN`
 
 ## Systemd Install
 

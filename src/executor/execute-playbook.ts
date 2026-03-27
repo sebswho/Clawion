@@ -6,6 +6,7 @@ import type {
   Finding,
   HistoryStore,
   PlaybookCommand,
+  PlaybookVariableSchema,
   PlaybookManifest,
   VerificationResult
 } from "../domain/types.ts";
@@ -20,13 +21,87 @@ interface ExecuteOptions {
   approved?: boolean;
 }
 
-function renderCommand(command: string, finding: Finding): string {
-  return command.replaceAll(/\{\{(\w+)\}\}/g, (_, key) => {
-    const value = finding.metadata[key];
-    if (value === undefined || value === null) {
-      throw new Error(`Missing playbook variable: ${key}`);
+function extractTemplateVariables(command: string): string[] {
+  return [...command.matchAll(/\{\{(\w+)\}\}/g)].map((match) => match[1] ?? "").filter(Boolean);
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+function normalizeShellToken(value: unknown, key: string, schema: PlaybookVariableSchema): string {
+  const normalized = String(value ?? "").trim();
+  if (!normalized) {
+    throw new Error(`Invalid playbook variable "${key}": empty value`);
+  }
+  if (schema.maxLength && normalized.length > schema.maxLength) {
+    throw new Error(`Invalid playbook variable "${key}": value exceeds ${schema.maxLength} characters`);
+  }
+  if (!/^[A-Za-z0-9._:@/-]+$/.test(normalized)) {
+    throw new Error(`Invalid playbook variable "${key}": unsupported characters`);
+  }
+  return normalized;
+}
+
+function normalizeUrl(value: unknown, key: string, schema: PlaybookVariableSchema): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) {
+    throw new Error(`Invalid playbook variable "${key}": empty value`);
+  }
+  if (schema.maxLength && raw.length > schema.maxLength) {
+    throw new Error(`Invalid playbook variable "${key}": value exceeds ${schema.maxLength} characters`);
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`Invalid playbook variable "${key}": expected a valid URL`);
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Invalid playbook variable "${key}": only http/https URLs are allowed`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`Invalid playbook variable "${key}": credentials are not allowed`);
+  }
+  if (/[\u0000-\u001F\u007F]/.test(raw)) {
+    throw new Error(`Invalid playbook variable "${key}": control characters are not allowed`);
+  }
+
+  return parsed.toString();
+}
+
+function normalizeTemplateValue(key: string, value: unknown, schema: PlaybookVariableSchema): string {
+  if (value === undefined || value === null) {
+    throw new Error(`Missing playbook variable: ${key}`);
+  }
+
+  switch (schema.kind) {
+    case "shell-token":
+      return normalizeShellToken(value, key, schema);
+    case "url":
+      return normalizeUrl(value, key, schema);
+    default:
+      throw new Error(`Invalid playbook variable "${key}": unsupported schema kind`);
+  }
+}
+
+function renderCommand(command: string, finding: Finding, manifest: PlaybookManifest): string {
+  const variables = extractTemplateVariables(command);
+  for (const key of variables) {
+    if (!manifest.variables[key]) {
+      throw new Error(`Invalid playbook variable "${key}": variable is not declared in the playbook manifest`);
     }
-    return String(value);
+  }
+
+  return command.replaceAll(/\{\{(\w+)\}\}/g, (_, key) => {
+    const schema = manifest.variables[key];
+    if (!schema) {
+      throw new Error(`Invalid playbook variable "${key}": variable is not declared in the playbook manifest`);
+    }
+    const normalized = normalizeTemplateValue(key, finding.metadata[key], schema);
+    return shellQuote(normalized);
   });
 }
 
@@ -38,12 +113,26 @@ async function runPhase(
   shell: ShellAdapter,
   phase: ExecutedCommand["phase"],
   finding: Finding,
+  manifest: PlaybookManifest,
   items: PlaybookCommand[],
   allowedCommands: string[]
 ): Promise<{ ok: boolean; commands: ExecutedCommand[] }> {
   const commands: ExecutedCommand[] = [];
   for (const item of items) {
-    const command = renderCommand(item.command, finding);
+    let command: string;
+    try {
+      command = renderCommand(item.command, finding, manifest);
+    } catch (error) {
+      commands.push({
+        command: item.command,
+        exitCode: 126,
+        stdout: "",
+        stderr: error instanceof Error ? error.message : String(error),
+        phase
+      });
+      return { ok: false, commands };
+    }
+
     if (!allowedCommands.includes(commandBase(command))) {
       commands.push({
         command,
@@ -123,6 +212,7 @@ export async function executePlaybookForFinding(options: ExecuteOptions): Promis
     options.shell,
     "precheck",
     options.finding,
+    options.manifest,
     options.manifest.prechecks,
     policy.allowedCommands
   );
@@ -138,6 +228,7 @@ export async function executePlaybookForFinding(options: ExecuteOptions): Promis
     options.shell,
     "step",
     options.finding,
+    options.manifest,
     options.manifest.steps,
     policy.allowedCommands
   );
@@ -153,6 +244,7 @@ export async function executePlaybookForFinding(options: ExecuteOptions): Promis
     options.shell,
     "verify",
     options.finding,
+    options.manifest,
     options.manifest.verify,
     policy.allowedCommands
   );

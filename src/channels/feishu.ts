@@ -229,7 +229,7 @@ export function verifyFeishuWebhookSignature(input: {
   encryptKey?: string;
 }): boolean {
   if (!input.encryptKey) {
-    return true;
+    return false;
   }
 
   const expected = signFeishuWebhookBody(input.timestamp, input.nonce, input.encryptKey, input.body);
@@ -315,6 +315,7 @@ export class NoopFeishuChannel implements FeishuChannel {
 
 export class HttpFeishuChannel implements FeishuChannel {
   private tokenCache: { value: string; expiresAt: number } | null = null;
+  private tokenRefreshPromise: Promise<string> | null = null;
 
   constructor(private readonly options?: { fetch?: typeof fetch }) {}
 
@@ -461,32 +462,44 @@ export class HttpFeishuChannel implements FeishuChannel {
       return this.tokenCache.value;
     }
 
-    const response = await this.fetchFn()(`${baseUrlFor(config)}/open-apis/auth/v3/tenant_access_token/internal`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json"
-      },
-      body: JSON.stringify({
-        app_id: config.appId,
-        app_secret: config.appSecret
-      })
-    });
-    const payload = (await response.json()) as {
-      code?: number;
-      msg?: string;
-      tenant_access_token?: string;
-    };
-
-    if (!response.ok || payload.code || !payload.tenant_access_token) {
-      throw new Error(payload.msg ?? `Feishu auth failed with HTTP ${response.status}`);
+    if (this.tokenRefreshPromise) {
+      return this.tokenRefreshPromise;
     }
 
-    this.tokenCache = {
-      value: payload.tenant_access_token,
-      expiresAt: Date.now() + 90 * 1000
-    };
+    this.tokenRefreshPromise = (async () => {
+      const response = await this.fetchFn()(`${baseUrlFor(config)}/open-apis/auth/v3/tenant_access_token/internal`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({
+          app_id: config.appId,
+          app_secret: config.appSecret
+        })
+      });
+      const payload = (await response.json()) as {
+        code?: number;
+        msg?: string;
+        tenant_access_token?: string;
+      };
 
-    return payload.tenant_access_token;
+      if (!response.ok || payload.code || !payload.tenant_access_token) {
+        throw new Error(payload.msg ?? `Feishu auth failed with HTTP ${response.status}`);
+      }
+
+      this.tokenCache = {
+        value: payload.tenant_access_token,
+        expiresAt: Date.now() + 90 * 1000
+      };
+
+      return payload.tenant_access_token;
+    })();
+
+    try {
+      return await this.tokenRefreshPromise;
+    } finally {
+      this.tokenRefreshPromise = null;
+    }
   }
 
   private fetchFn(): typeof fetch {

@@ -74,6 +74,44 @@ function asStringArray(value: unknown, fallback: string[] = []): string[] {
   return Array.isArray(value) ? value.map((item) => String(item)) : fallback;
 }
 
+function sanitizeText(value: unknown, fallback: string, maxLength: number): string {
+  const normalized = String(value ?? fallback)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (normalized || fallback).slice(0, maxLength);
+}
+
+function containsDangerousOperationalContent(value: string): boolean {
+  const normalized = value.toLowerCase();
+  return [
+    /rm\s+-rf\b/,
+    /curl\s+https?:\/\/\S+\s*\|\s*(bash|sh)\b/,
+    /wget\s+\S+\s*\|\s*(bash|sh)\b/,
+    /\bsudo\b/,
+    /\bmkfs\b/,
+    /\bdd\s+if=/,
+    /\bchmod\s+777\b/,
+    /\$\(/,
+    /`[^`]+`/
+  ].some((pattern) => pattern.test(normalized));
+}
+
+function validateAnalysisSafety(analysis: IncidentAnalysis): void {
+  const candidateTexts = [
+    analysis.summary,
+    analysis.diagnosis,
+    analysis.operatorBrief,
+    analysis.whySafe,
+    ...analysis.suggestedActions,
+    ...analysis.nextSteps
+  ];
+
+  if (candidateTexts.some(containsDangerousOperationalContent)) {
+    throw new Error("LLM analysis contained unsafe operational guidance");
+  }
+}
+
 export function createFallbackIncidentAnalysis(
   incident: Incident,
   reason?: string,
@@ -167,23 +205,41 @@ export class OpenAiCompatibleIncidentAnalyzer implements IncidentAnalyzer {
       throw new Error("LLM returned an empty analysis");
     }
 
-    const parsed = parseJsonBlock(content);
-    const analysis: IncidentAnalysis = {
-      summary: String(parsed.summary ?? input.incident.summary),
-      diagnosis: String(parsed.diagnosis ?? input.incident.hypothesis.reasoning),
-      operatorBrief: String(parsed.operatorBrief ?? input.incident.proposal.operatorExplanation),
-      confidence: (parsed.confidence === "low" || parsed.confidence === "medium" || parsed.confidence === "high"
-        ? parsed.confidence
-        : "medium") as IncidentAnalysis["confidence"],
-      suggestedActions: asStringArray(parsed.suggestedActions, [input.incident.proposal.operatorExplanation]),
-      nextSteps: asStringArray(parsed.nextSteps, ["Review the incident replay trail if the service does not recover."]),
-      whySafe: String(parsed.whySafe ?? input.incident.proposal.whySafe),
-      degraded: false,
-      source: "llm",
-      provider: this.config.provider,
-      model: this.config.model,
-      generatedAt: startedAt
-    };
+    let analysis: IncidentAnalysis;
+    let callOk = true;
+    let callError: string | undefined;
+
+    try {
+      const parsed = parseJsonBlock(content);
+      analysis = {
+        summary: sanitizeText(parsed.summary, input.incident.summary, 240),
+        diagnosis: sanitizeText(parsed.diagnosis, input.incident.hypothesis.reasoning, 1_200),
+        operatorBrief: sanitizeText(parsed.operatorBrief, input.incident.proposal.operatorExplanation, 1_200),
+        confidence: (parsed.confidence === "low" || parsed.confidence === "medium" || parsed.confidence === "high"
+          ? parsed.confidence
+          : "medium") as IncidentAnalysis["confidence"],
+        suggestedActions: asStringArray(parsed.suggestedActions, [input.incident.proposal.operatorExplanation])
+          .map((item) => sanitizeText(item, input.incident.proposal.operatorExplanation, 240))
+          .slice(0, 5),
+        nextSteps: asStringArray(parsed.nextSteps, ["Review the incident replay trail if the service does not recover."])
+          .map((item) => sanitizeText(item, "Review the incident replay trail if the service does not recover.", 240))
+          .slice(0, 5),
+        whySafe: sanitizeText(parsed.whySafe, input.incident.proposal.whySafe, 1_200),
+        degraded: false,
+        source: "llm",
+        provider: this.config.provider,
+        model: this.config.model,
+        generatedAt: startedAt
+      };
+      validateAnalysisSafety(analysis);
+    } catch (error) {
+      callOk = false;
+      callError = error instanceof Error ? error.message : String(error);
+      analysis = createFallbackIncidentAnalysis(input.incident, callError, {
+        provider: this.config.provider,
+        model: this.config.model
+      });
+    }
 
     return {
       analysis,
@@ -197,7 +253,8 @@ export class OpenAiCompatibleIncidentAnalyzer implements IncidentAnalyzer {
         outputSummary: analysis.summary,
         inputTokens: payload.usage?.prompt_tokens,
         outputTokens: payload.usage?.completion_tokens,
-        ok: true
+        ok: callOk,
+        error: callError
       }
     };
   }
