@@ -93,8 +93,8 @@ Useful endpoints:
 Clawion ships with a demo stack that is deliberately easy to break.
 
 ```bash
-docker compose -f demo/docker-compose.yml up -d
-docker exec clawion-demo-api sh -lc 'touch /tmp/clawion-break'
+bun run src/cli.ts demo up --json
+bun run src/cli.ts demo break --json
 ```
 
 Then run a heartbeat:
@@ -110,7 +110,13 @@ bun run src/cli.ts demo inject systemd-failed --json
 bun run src/cli.ts incidents list --json
 ```
 
-See [demo/README.md](/Users/swamartin/workspace/projects/Clawion/demo/README.md) for the full demo lifecycle.
+When you want to clean up:
+
+```bash
+bun run src/cli.ts demo reset --json
+```
+
+See [demo/README.md](/Users/swamartin/.codex/worktrees/78b9/Clawion/demo/README.md) for the full demo lifecycle.
 
 ## Current CLI Surface
 

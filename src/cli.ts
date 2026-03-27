@@ -58,6 +58,12 @@ interface CliRuntime {
   canPersistConfig: boolean;
 }
 
+const DEMO_COMPOSE_FILE = "demo/docker-compose.yml";
+const DEMO_CONTAINER_NAME = "clawion-demo-api";
+const DEMO_UP_COMMAND = `docker compose -f ${DEMO_COMPOSE_FILE} up -d`;
+const DEMO_BREAK_COMMAND = `docker exec ${DEMO_CONTAINER_NAME} sh -lc 'touch /tmp/clawion-break'`;
+const DEMO_RESET_COMMAND = `docker compose -f ${DEMO_COMPOSE_FILE} down -v`;
+
 function parseFlags(args: string[]): { positional: string[]; json: boolean } {
   return {
     positional: args.filter((arg) => arg !== "--json"),
@@ -372,6 +378,14 @@ async function maybeEnrichDemoIncident(
   return incident;
 }
 
+async function runRequiredDemoCommand(runtime: CliRuntime, command: string, fallbackMessage: string) {
+  const result = await runtime.shell.exec(command);
+  if (result.exitCode !== 0) {
+    throw new Error(result.stderr || result.stdout || fallbackMessage);
+  }
+  return result;
+}
+
 async function handleIncidentsCommand(
   json: boolean,
   args: string[],
@@ -490,13 +504,25 @@ async function handleFeishuCommand(json: boolean, args: string[], runtime: CliRu
 async function handleDemoCommand(json: boolean, args: string[], runtime: CliRuntime): Promise<CliResult> {
   const [subcommand, scenario] = args;
   switch (subcommand) {
-    case "up":
+    case "up": {
+      const startResult = await runRequiredDemoCommand(runtime, DEMO_UP_COMMAND, "Failed to start the demo stack");
       if (runtime.store.clearIncidents) {
         await runtime.store.clearIncidents();
       }
-      return renderResult(json, { ok: true }, "Demo mode ready");
-    case "break":
-      return renderResult(json, { ok: true, scenario: "docker-unhealthy" }, "Demo stack break simulated");
+      return renderResult(
+        json,
+        { ok: true, stack: "started", composeFile: DEMO_COMPOSE_FILE, stdout: startResult.stdout },
+        "Demo mode ready"
+      );
+    }
+    case "break": {
+      await runRequiredDemoCommand(runtime, DEMO_BREAK_COMMAND, "Failed to inject the demo failure");
+      return renderResult(
+        json,
+        { ok: true, scenario: "docker-unhealthy", container: DEMO_CONTAINER_NAME },
+        "Demo stack break simulated"
+      );
+    }
     case "inject": {
       if (!scenario) {
         throw new Error("Missing demo scenario");
@@ -505,11 +531,17 @@ async function handleDemoCommand(json: boolean, args: string[], runtime: CliRunt
       await runtime.store.upsertIncident(incident);
       return renderResult(json, { incident }, `Demo incident injected: ${incident.id}`);
     }
-    case "reset":
+    case "reset": {
+      const resetResult = await runRequiredDemoCommand(runtime, DEMO_RESET_COMMAND, "Failed to clean up the demo stack");
       if (runtime.store.clearIncidents) {
         await runtime.store.clearIncidents();
       }
-      return renderResult(json, { ok: true }, "Demo incidents cleared");
+      return renderResult(
+        json,
+        { ok: true, stack: "stopped", composeFile: DEMO_COMPOSE_FILE, stdout: resetResult.stdout },
+        "Demo incidents cleared"
+      );
+    }
     default:
       throw new Error(`Unknown demo subcommand: ${subcommand ?? "(none)"}`);
   }
@@ -593,7 +625,7 @@ export async function runCli(
       case "channels":
         return handleFeishuCommand(json, rest, runtime);
       case "demo":
-        return handleDemoCommand(json, rest, runtime);
+        return await handleDemoCommand(json, rest, runtime);
       case "run": {
         const playbookId = rest[0];
         if (!playbookId) {

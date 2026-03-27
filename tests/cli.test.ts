@@ -175,7 +175,12 @@ describe("cli", () => {
 
   test("channels feishu connect persists config and demo commands seed incidents", async () => {
     const history = createMemoryHistoryStore();
-    const shell = createFakeShell({});
+    const shell = createFakeShell({
+      "docker compose -f demo/docker-compose.yml down -v": {
+        exitCode: 0,
+        stdout: "stopped"
+      }
+    });
 
     const connectResult = await runCli(
       [
@@ -244,6 +249,129 @@ describe("cli", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("API server listening");
     result.server?.stop(true);
+  });
+
+  test("demo up surfaces docker compose startup failures", async () => {
+    const history = createMemoryHistoryStore();
+    const shell = createFakeShell({
+      "docker compose -f demo/docker-compose.yml up -d": {
+        exitCode: 1,
+        stderr: "compose failed"
+      }
+    });
+
+    const result = await runCli(["demo", "up", "--json"], {
+      shell,
+      history
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("compose failed");
+  });
+
+  test("demo break surfaces unhealthy injection failures", async () => {
+    const history = createMemoryHistoryStore();
+    const shell = createFakeShell({
+      "docker exec clawion-demo-api sh -lc 'touch /tmp/clawion-break'": {
+        exitCode: 1,
+        stderr: "container not running"
+      }
+    });
+
+    const result = await runCli(["demo", "break", "--json"], {
+      shell,
+      history
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("container not running");
+  });
+
+  test("demo reset surfaces cleanup failures", async () => {
+    const history = createMemoryHistoryStore();
+    const shell = createFakeShell({
+      "docker compose -f demo/docker-compose.yml down -v": {
+        exitCode: 1,
+        stderr: "cleanup failed"
+      }
+    });
+
+    const result = await runCli(["demo", "reset", "--json"], {
+      shell,
+      history
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("cleanup failed");
+  });
+
+  test("demo lifecycle commands report stack transitions and reset clears incidents", async () => {
+    const history = createMemoryHistoryStore();
+    const shell = createFakeShell({
+      "docker compose -f demo/docker-compose.yml up -d": {
+        exitCode: 0,
+        stdout: "started"
+      },
+      "docker exec clawion-demo-api sh -lc 'touch /tmp/clawion-break'": {
+        exitCode: 0,
+        stdout: ""
+      },
+      "docker compose -f demo/docker-compose.yml down -v": {
+        exitCode: 0,
+        stdout: "stopped"
+      }
+    });
+
+    const upResult = await runCli(["demo", "up", "--json"], {
+      shell,
+      history
+    });
+    expect(upResult.exitCode).toBe(0);
+    expect(JSON.parse(upResult.stdout)).toMatchObject({
+      ok: true,
+      stack: "started",
+      composeFile: "demo/docker-compose.yml"
+    });
+
+    const breakResult = await runCli(["demo", "break", "--json"], {
+      shell,
+      history
+    });
+    expect(breakResult.exitCode).toBe(0);
+    expect(JSON.parse(breakResult.stdout)).toMatchObject({
+      ok: true,
+      scenario: "docker-unhealthy",
+      container: "clawion-demo-api"
+    });
+
+    const injectResult = await runCli(["demo", "inject", "systemd-failed", "--json"], {
+      shell,
+      history
+    });
+    expect(injectResult.exitCode).toBe(0);
+
+    const listBeforeReset = await runCli(["incidents", "list", "--json"], {
+      shell,
+      history
+    });
+    expect(JSON.parse(listBeforeReset.stdout).incidents).toHaveLength(1);
+
+    const resetResult = await runCli(["demo", "reset", "--json"], {
+      shell,
+      history
+    });
+    expect(resetResult.exitCode).toBe(0);
+    expect(JSON.parse(resetResult.stdout)).toMatchObject({
+      ok: true,
+      stack: "stopped",
+      composeFile: "demo/docker-compose.yml"
+    });
+
+    const listAfterReset = await runCli(["incidents", "list", "--json"], {
+      shell,
+      history
+    });
+    expect(JSON.parse(listAfterReset.stdout).incidents).toHaveLength(0);
   });
 
   test("run/approve/history commands support approval-gated jobs", async () => {

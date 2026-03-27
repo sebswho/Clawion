@@ -11,7 +11,7 @@ This stack exists to make the first Phase 1 story easy to reproduce:
 ## Start the stack
 
 ```bash
-docker compose -f demo/docker-compose.yml up -d
+bun run src/cli.ts demo up --json
 ```
 
 The service exposes a simple HTTP endpoint on `http://127.0.0.1:18080`.
@@ -19,7 +19,7 @@ The service exposes a simple HTTP endpoint on `http://127.0.0.1:18080`.
 ## Break the stack
 
 ```bash
-docker exec clawion-demo-api sh -lc 'touch /tmp/clawion-break'
+bun run src/cli.ts demo break --json
 ```
 
 Within the next health-check window, Docker marks the container unhealthy.
@@ -34,5 +34,5 @@ docker restart clawion-demo-api
 ## Tear it down
 
 ```bash
-docker compose -f demo/docker-compose.yml down -v
+bun run src/cli.ts demo reset --json
 ```
